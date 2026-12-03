@@ -301,7 +301,41 @@
     return m;
   }
 
+  /* Saves that are shown at once: the same server code runs on a copy of the data in the browser,
+     the screen updates immediately, and the Google Sheet is written in the background. */
+  var INSTANT = { saveCase: 1, stockMove: 1, adjust: 1, hoCheck: 1, saveHold: 1, returnHold: 1, saveLoan: 1, returnLoan: 1, vendorExchange: 1, saveQuota: 1, saveAnnouncement: 1, reorderAnnouncements: 1, addMaint: 1, saveEBidding: 1, saveContract: 1, savePO: 1, saveSP: 1 };
+  var pending = 0, pendingTables = null;
+  function runLocal(action, payload) {
+    var copy = JSON.parse(JSON.stringify(S.tables));
+    INR.setStore(INR.memoryStore(copy, null));
+    var r = INR.run(action, JSON.parse(JSON.stringify(payload || {})));
+    if (r.success) r.tables = copy;
+    return r;
+  }
   function act(action, payload, okMsg) {
+    if (isLive() && S.tables && INSTANT[action] && !(action === 'saveCase' && payload.editOf)) {
+      var t0 = Date.now(), local;
+      try { local = runLocal(action, payload); } catch (e) { local = null; }
+      if (local && !local.success) { toast(trMsg(local.error), 'err'); return Promise.resolve(false); }
+      if (local) {
+        S.lastSaveMs = Date.now() - t0;
+        pending++; setSync(true); $('#sync').classList.add('saving');
+        setTables(local.tables, true);
+        toast(okMsg || trMsg(local.message) || 'บันทึกแล้ว', 'ok');
+        api(action, payload).then(function (r) {
+          pending--;
+          if (!pending) $('#sync').classList.remove('saving');
+          if (!r || !r.success) {
+            toast('บันทึกลง Google Sheet ไม่สำเร็จ: ' + trMsg((r && r.error) || 'เกิดข้อผิดพลาด'), 'err');
+            pendingTables = null; loadData();
+            return;
+          }
+          if (r.tables) pendingTables = r.tables;
+          if (!pending && pendingTables) { var t = pendingTables; pendingTables = null; setTables(t, false, true); }
+        });
+        return Promise.resolve(local);
+      }
+    }
     return api(action, payload).then(function (r) {
       if (!r || !r.success) { toast(trMsg((r && r.error) || 'เกิดข้อผิดพลาด'), 'err'); return false; }
       if (r.tables) setTables(r.tables);
@@ -310,19 +344,37 @@
     });
   }
 
-  function setTables(t) {
+  function setTables(t, skipCache, quiet) {
     S.tables = t;
     S.M = INR.buildModel(t);
     S.X = INR.buildExt(t, S.M);
     S.cases = INR.buildCases(S.M.txns);
-    try { LS.set(KEY_CACHE, JSON.stringify({ url: apiUrl(), t: t })); } catch (e) { }
+    if (!skipCache) { try { LS.set(KEY_CACHE, JSON.stringify({ url: apiUrl(), t: t })); } catch (e) { } }
+    // A quiet refresh (server copy after an instant save) does not redraw while someone is typing on the page
+    var a = document.activeElement;
+    if (quiet && a && a !== document.body && $('#view').contains(a) && /INPUT|SELECT|TEXTAREA/.test(a.tagName)) return;
     render();
   }
+
+  /* Never leave a blank page: show what went wrong */
+  function showFatal(msg) {
+    try { $('#loading').classList.add('hidden'); } catch (e) { }
+    var v = document.getElementById('view'); if (!v) return;
+    v.innerHTML = '<div class="card">' + cardH('แสดงหน้านี้ไม่ได้', 'alert') + '<p class="neg" style="overflow-wrap:anywhere">' + esc(msg) + '</p><div class="row"><button class="btn primary" id="fx-retry">' + ic('refresh', 'sm') + 'ลองใหม่</button><button class="btn" id="fx-home">หน้าแรก</button><button class="btn" id="fx-demo">ใช้ข้อมูลตัวอย่าง</button></div></div>';
+    $('#fx-retry').onclick = function () { location.reload(); };
+    $('#fx-home').onclick = function () { S.page = 'home'; render(); };
+    $('#fx-demo').onclick = function () { LS.set(KEY_API, 'demo'); location.reload(); };
+  }
+  window.addEventListener('error', function (e) { if (e.message && (/(app|Code)\.js/.test(e.filename || '') || !$('#view').children.length)) showFatal(e.message + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '')); });
+  window.addEventListener('unhandledrejection', function (e) { if (!$('#view').children.length || !S.M) showFatal(String(e.reason && e.reason.message || e.reason)); });
 
   function loadData() {
     return api('getData', {}).then(function (r) {
       $('#loading').classList.add('hidden');
-      if (!r.success) { toast(r.error, 'err'); if (!S.tables) renderConnectError(r.error); return false; }
+      if (!r.success) { toast(trMsg(r.error), 'err'); if (!S.tables) renderConnectError(trMsg(r.error)); return false; }
+      if (!r.tables || !r.tables.Inventory) { renderConnectError('เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง ให้วาง Code.js ล่าสุดใน Apps Script แล้ว Deploy เป็น New version'); return false; }
+      S.serverVersion = r.version || '';
+      if (pending) return true;
       setTables(r.tables);
       return true;
     });
@@ -364,8 +416,11 @@
   }
 
   function render() {
+    try { renderPage(); } catch (e) { showFatal((e && e.message || e) + ''); if (window.console) console.error(e); }
+  }
+  function renderPage() {
     renderShell();
-    if (!S.M) return;
+    if (!S.M) { $('#view').innerHTML = '<div class="empty">' + ic('refresh') + '<span>กำลังโหลดข้อมูล…</span></div>'; return; }
     var v = $('#view');
     var FN = {
       home: pHome, pCase: pCase, pHistory: pHistory, stock: pStock, move: pMove, pCount: pCount, pHo: pHo, reports: pReports, settings: pSettings,
@@ -2875,6 +2930,7 @@
    * Boot
    * ===================================================================== */
   function boot() {
+    if (!window.INR || !INR.buildModel) { showFatal('โหลดไฟล์ Code.js ไม่ได้ ต้องวาง Code.js ไว้โฟลเดอร์เดียวกับ index.html'); return; }
     $('#logo').innerHTML = ic('box');
     $('#sync').innerHTML = ic('refresh', 'sm');
     $('#btn-refresh').innerHTML = ic('refresh');
