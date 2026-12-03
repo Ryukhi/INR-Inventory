@@ -1,3 +1,1781 @@
+/* INR Stock v2 2.2.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* =====================================================================
+ * INR Stock v2 — Back end (Google Apps Script) + shared logic
+ *
+ * HOW TO USE
+ *  - In Google Apps Script: paste this whole file into Code.gs, run
+ *    `setup` once, then Deploy > Web app (Execute as: Me, Access: Anyone).
+ *  - In the browser: index.html also loads this file. The pure functions
+ *    (stock maths, model building, IDs) are shared, and in Demo mode the
+ *    whole API runs locally against browser storage.
+ *
+ * Sheet layouts are kept identical to the original INR system, so this
+ * back end can be pointed at a COPY of the existing spreadsheet.
+ * ===================================================================== */
+
+var INR_VERSION = '2.2.1';
+
+/* ---------- Sheet schema (column order = sheet column order) ---------- */
+var SCHEMA = {
+  Inventory: ['Item ID', 'HO Item ID', 'Device Name', 'Category', 'Buy Price', 'Sell Price',
+    'Main Stock', 'Retail Stock', 'Total Stock', 'HO Stock', 'Stock Diff', 'Stock/Month',
+    'Exceed %', 'Order Estimate', 'Buy Point', 'Safety Stock', 'Is Free Item', '', '', 'Notes',
+    'Company/Vendor', 'Group ID', 'HO Last Checked'],
+  Raw_data: ['Date', 'Transaction ID', 'Transaction Type', 'Patient HN', 'Device', 'Quantity',
+    'From Location', 'To Location', 'Disease', 'Procedure', 'Shift', 'Tech', 'Complication',
+    'Contrast Media', 'Deleted'],
+  Groups: ['Group ID', 'Group Name', 'HO Item ID', 'Buy Price', 'Sell Price', 'HO Stock',
+    'HO Last Checked', 'Sub Item Order'],
+  Others: ['Disease', 'Procedure Types', 'Shift', 'Category', 'Departments'],
+  User: ['User name', 'User surname', 'User nickname', 'Position', 'Authorization',
+    'Phone number', 'Date of birth'],
+  Settings: ['Key', 'Value', 'Updated At'],
+  Announcements: ['ID', 'Title', 'Content', 'Priority', 'Badge', 'Updated At', 'Deleted']
+};
+
+/* Columns that must be stored as plain text (1-based) so leading zeros survive */
+var TEXT_COLUMNS = {
+  Inventory: [1, 2], Raw_data: [2, 4, 5], Groups: [1, 3], User: [6, 7], Settings: [2]
+};
+
+var LIST_KEYS = ['diseases', 'procedures', 'shifts', 'categories', 'departments'];
+
+var DEFAULT_LISTS = {
+  diseases: ['Acute Ischemic Stroke', 'Intracranial Aneurysm', 'Ruptured Aneurysm (SAH)',
+    'AVM / dAVF', 'Carotid Stenosis', 'Intracranial Stenosis', 'Vasospasm', 'Tumor', 'Other'],
+  procedures: ['Activate INR Code', 'Off case', 'Cerebral Angiogram', 'Mechanical Thrombectomy',
+    'Angioplasty', 'Carotid Stenting', 'Intracranial Stenting', 'Coil Embolization',
+    'Transarterial Nimodipine', 'Embolization', 'Other'],
+  shifts: ['In-time', 'On-call', 'SMC'],
+  categories: ['Catheter', 'Guidewire', 'Sheath', 'Stent', 'Coil', 'Microcatheter', 'Balloon',
+    'Contrast Media', 'Accessory', 'Other'],
+  departments: ['Internal | Angio Suite', 'Internal | CT Room', 'Internal | BIR Room',
+    'External | Operating Room (OR)']
+};
+
+var PASSCODE_SCOPES = ['settings_access', 'delete_home', 'delete_cases', 'delete_stock',
+  'delete_swap', 'delete_assets', 'delete_procurement', 'delete_settings'];
+
+var CATEGORY_PREFIX = {
+  'catheter': 'CATH', 'guidewire': 'GW', 'sheath': 'SH', 'stent': 'STENT', 'coil': 'COIL',
+  'microcatheter': 'MICRO', 'balloon': 'BALL', 'contrast media': 'CM'
+};
+
+var TXN_PREFIX = {
+  'Procedure Use': 'USE', 'Stock In': 'RCV', 'Stock Out': 'TRF', 'Adjustment': 'ADJ',
+  'Add Device': 'ADD', 'Edit Device': 'EDT', 'HO Check': 'HOC'
+};
+
+var AUDIT_TYPES = { 'Add Device': 1, 'Edit Device': 1, 'HO Check': 1 };
+var LOCATIONS = ['Main', 'Retail', 'Buffer'];
+
+/* =====================================================================
+ * Small helpers (shared)
+ * ===================================================================== */
+function pad2_(n) { return (n < 10 ? '0' : '') + n; }
+
+function nowParts_() {
+  if (typeof Utilities !== 'undefined' && typeof Session !== 'undefined') {
+    var tz = Session.getScriptTimeZone() || 'Asia/Bangkok';
+    var s = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd-HH-mm-ss').split('-');
+    return { y: +s[0], m: +s[1], d: +s[2], H: +s[3], M: +s[4], S: +s[5] };
+  }
+  var d = new Date();
+  return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate(), H: d.getHours(), M: d.getMinutes(), S: d.getSeconds() };
+}
+
+function today_() { var p = nowParts_(); return p.y + '-' + pad2_(p.m) + '-' + pad2_(p.d); }
+function nowStamp_() { var p = nowParts_(); return today_() + ' ' + pad2_(p.H) + ':' + pad2_(p.M) + ':' + pad2_(p.S); }
+function stamp14_() { var p = nowParts_(); return '' + p.y + pad2_(p.m) + pad2_(p.d) + '-' + pad2_(p.H) + pad2_(p.M) + pad2_(p.S); }
+function stamp12_() { var p = nowParts_(); return String(p.y).slice(2) + pad2_(p.m) + pad2_(p.d) + pad2_(p.H) + pad2_(p.M) + pad2_(p.S); }
+
+function num_(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+function str_(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+function isTrue_(v) { return v === true || String(v).toUpperCase() === 'TRUE'; }
+function isDeleted_(v) { return String(v || '').toUpperCase() === 'DELETED'; }
+
+function normDate_(v) {
+  if (v instanceof Date) {
+    if (typeof Utilities !== 'undefined') {
+      return Utilities.formatDate(v, (typeof Session !== 'undefined' && Session.getScriptTimeZone()) || 'Asia/Bangkok', 'yyyy-MM-dd');
+    }
+    return v.getFullYear() + '-' + pad2_(v.getMonth() + 1) + '-' + pad2_(v.getDate());
+  }
+  var s = str_(v);
+  var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + pad2_(+m[2]) + '-' + pad2_(+m[3]);
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); // d/m/yyyy
+  if (m) return m[3] + '-' + pad2_(+m[2]) + '-' + pad2_(+m[1]);
+  return s;
+}
+
+function uniqueId_(base, existing) {
+  if (!existing[base]) return base;
+  for (var i = 2; i < 1000; i++) { if (!existing[base + '-' + i]) return base + '-' + i; }
+  return base + '-' + Math.floor(Math.random() * 1e6);
+}
+
+function categoryPrefix_(cat) { return CATEGORY_PREFIX[str_(cat).toLowerCase()] || 'OTH'; }
+function isContrast_(cat) { return str_(cat).toLowerCase().indexOf('contrast') >= 0; }
+
+/* Thai fiscal year (Buddhist Era): Oct–Sep */
+function fiscalYearBE_(dateStr) {
+  var p = normDate_(dateStr).split('-');
+  var y = +p[0], m = +p[1];
+  return (m >= 10 ? y + 1 : y) + 543;
+}
+
+/* =====================================================================
+ * Stock engine (shared) — live stock is derived from the Raw_data ledger
+ * ===================================================================== */
+function applyMovement_(lv, type, qty, from, to) {
+  if (type === 'Procedure Use') { lv.retail -= qty; return; }
+  if (type === 'Stock In') {
+    if (from === 'Main') lv.main -= qty;
+    else if (from === 'Retail') lv.retail -= qty;
+    else if (from === 'Buffer') lv.buffer -= qty;
+    if (to === 'Retail') lv.retail += qty;
+    else if (to === 'Buffer') lv.buffer += qty;
+    else lv.main += qty;
+    return;
+  }
+  if (type === 'Stock Out') {
+    if (from === 'Retail') lv.retail -= qty;
+    else if (from === 'Buffer') lv.buffer -= qty;
+    else lv.main -= qty;
+    return;
+  }
+  if (type === 'Adjustment') {
+    var loc = (from === 'Retail' || to === 'Retail') ? 'retail' : ((from === 'Buffer' || to === 'Buffer') ? 'buffer' : 'main');
+    lv[loc] += qty;
+  }
+}
+
+function computeStock_(rawRows) {
+  var levels = {};
+  for (var i = 0; i < rawRows.length; i++) {
+    var r = rawRows[i];
+    if (isDeleted_(r[14])) continue;
+    var type = str_(r[2]);
+    if (AUDIT_TYPES[type]) continue;
+    var id = str_(r[4]);
+    if (!id) continue;
+    var qty = num_(r[5]);
+    if (!levels[id]) levels[id] = { main: 0, retail: 0, buffer: 0 };
+    applyMovement_(levels[id], type, qty, str_(r[6]), str_(r[7]));
+  }
+  return levels;
+}
+
+/* =====================================================================
+ * Model building (shared): raw sheet rows -> objects used by the UI
+ * ===================================================================== */
+function readLists_(othersRows) {
+  var lists = {};
+  LIST_KEYS.forEach(function (k, c) {
+    lists[k] = [];
+    othersRows.forEach(function (r) { var v = str_(r[c]); if (v) lists[k].push(v); });
+  });
+  if (!lists.shifts.length) lists.shifts = DEFAULT_LISTS.shifts.slice();
+  if (!lists.categories.length) lists.categories = DEFAULT_LISTS.categories.slice();
+  return lists;
+}
+
+function parseOrder_(v) {
+  var s = str_(v);
+  if (!s) return [];
+  try { var a = JSON.parse(s); if (Array.isArray(a)) return a.map(String); } catch (e) { }
+  return s.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+}
+
+function txnFromRow_(r, idx) {
+  return {
+    row: idx, date: normDate_(r[0]), id: str_(r[1]), type: str_(r[2]), hn: str_(r[3]),
+    itemId: str_(r[4]), qty: num_(r[5]), from: str_(r[6]), to: str_(r[7]), disease: str_(r[8]),
+    procedure: str_(r[9]), shift: str_(r[10]), tech: str_(r[11]), note: str_(r[12]),
+    contrast: str_(r[13])
+  };
+}
+
+function buildModel_(t) {
+  var raw = t.Raw_data || [];
+  var levels = computeStock_(raw);
+
+  var groups = {};
+  var groupList = [];
+  (t.Groups || []).forEach(function (r, idx) {
+    var id = str_(r[0]);
+    if (!id) return;
+    var g = {
+      row: idx, groupId: id, name: str_(r[1]), hoId: str_(r[2]), buy: num_(r[3]), sell: num_(r[4]),
+      ho: num_(r[5]), hoChecked: normDate_(r[6]), order: parseOrder_(r[7]), members: [],
+      main: 0, retail: 0, buffer: 0, total: 0, safety: 0, orderEst: 0
+    };
+    groups[id] = g; groupList.push(g);
+  });
+
+  var items = [];
+  var byId = {};
+  (t.Inventory || []).forEach(function (r, idx) {
+    if (isTrue_(r[17])) return; // legacy virtual parent row
+    var name = str_(r[2]);
+    var id = str_(r[0]) || ('ITEM-' + (idx + 2));
+    if (!name && !str_(r[0])) return;
+    var lv = levels[id];
+    var main = lv ? lv.main : num_(r[6]);
+    var retail = lv ? lv.retail : num_(r[7]);
+    var buffer = lv ? lv.buffer : 0;
+    var free = isTrue_(r[16]);
+    var gid = str_(r[21]);
+    var g = groups[gid];
+    var total = main + retail;
+    var safety = num_(r[15]);
+    var orderEst = num_(r[13]);
+    var ownHo = free ? 0 : num_(r[9]);
+    var it = {
+      row: idx, itemId: id, hoId: str_(r[1]), name: name, category: str_(r[3]),
+      buy: g ? g.buy : (free ? 0 : num_(r[4])), sell: g ? g.sell : num_(r[5]),
+      main: main, retail: retail, buffer: buffer, total: total,
+      ownHo: ownHo, ho: g ? 0 : ownHo, diff: (g || free) ? 0 : total - ownHo,
+      orderEst: orderEst, safety: safety,
+      perMonth: safety > 0 ? total / safety : 0,
+      exceed: orderEst > 0 ? (total - orderEst) / orderEst : 0,
+      buyPoint: safety * 2, free: free, notes: str_(r[19]), company: str_(r[20]),
+      groupId: g ? gid : '', ungrouped: gid === 'UNGROUPED', hoChecked: normDate_(r[22]),
+      hasMoves: !!lv
+    };
+    it.consignmentOnly = it.main === 0 && it.retail === 0 && it.buffer > 0 && it.ownHo === 0 && !it.groupId;
+    it.low = it.safety > 0 && it.total <= it.safety;
+    items.push(it); byId[id] = it;
+    if (g) {
+      g.members.push(it);
+      g.main += main; g.retail += retail; g.buffer += buffer; g.total += total;
+      g.safety += safety; g.orderEst += orderEst;
+    }
+  });
+
+  groupList.forEach(function (g) {
+    g.diff = g.total - g.ho;
+    g.low = g.safety > 0 && g.total <= g.safety;
+    g.perMonth = g.safety > 0 ? g.total / g.safety : 0;
+    g.exceed = g.orderEst > 0 ? (g.total - g.orderEst) / g.orderEst : 0;
+    g.buyPoint = g.safety * 2;
+    var pos = {};
+    g.order.forEach(function (id, i) { pos[id] = i; });
+    g.members.sort(function (a, b) {
+      var pa = pos[a.itemId] === undefined ? 1e6 : pos[a.itemId];
+      var pb = pos[b.itemId] === undefined ? 1e6 : pos[b.itemId];
+      return pa - pb || a.name.localeCompare(b.name);
+    });
+  });
+
+  var txns = [];
+  raw.forEach(function (r, idx) {
+    if (isDeleted_(r[14])) return;
+    if (!str_(r[1]) && !str_(r[2])) return;
+    txns.push(txnFromRow_(r, idx));
+  });
+
+  var users = [];
+  (t.User || []).forEach(function (r, idx) {
+    if (!str_(r[0]) && !str_(r[2])) return;
+    users.push({
+      row: idx, name: str_(r[0]), surname: str_(r[1]), nickname: str_(r[2]), position: str_(r[3]),
+      authorization: str_(r[4]), phone: str_(r[5]), dob: normDate_(r[6])
+    });
+  });
+
+  var announcements = [];
+  (t.Announcements || []).forEach(function (r, idx) {
+    if (isDeleted_(r[6]) || !str_(r[0])) return;
+    announcements.push({ row: idx, id: str_(r[0]), title: str_(r[1]), content: str_(r[2]), priority: num_(r[3]), badge: str_(r[4]) || 'Info', updatedAt: str_(r[5]) });
+  });
+  announcements.sort(function (a, b) { return a.priority - b.priority; });
+
+  return {
+    items: items, itemsById: byId, groups: groupList, groupsById: groups, txns: txns,
+    lists: readLists_(t.Others || []), users: users, announcements: announcements
+  };
+}
+
+/* Group cases (Procedure Use rows sharing one transaction ID) */
+function buildCases_(txns) {
+  var map = {}, list = [];
+  txns.forEach(function (x) {
+    if (x.type !== 'Procedure Use') return;
+    var c = map[x.id];
+    if (!c) {
+      c = map[x.id] = {
+        id: x.id, date: x.date, hn: x.hn, disease: x.disease, procedure: x.procedure,
+        procedures: x.procedure.split(',').map(function (s) { return s.trim(); }).filter(Boolean),
+        shift: x.shift, tech: x.tech, note: x.note, contrast: x.contrast, lines: []
+      };
+      list.push(c);
+    }
+    if (x.itemId) c.lines.push({ itemId: x.itemId, qty: x.qty, row: x.row });
+  });
+  list.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1); });
+  return list;
+}
+
+/* Parse "Name (60 ml, 1 btl); Name2 (...)" contrast summaries */
+function parseContrast_(s) {
+  var out = [], text = String(s || ''), last = 0, m;
+  var re = /\(\s*([\d.]+)\s*ml\s*,\s*([\d.]+)\s*btl\s*\)/gi;
+  while ((m = re.exec(text)) !== null) {
+    var name = text.slice(last, m.index).replace(/^[\s,;]+/, '').trim();
+    out.push({ name: name, ml: num_(m[1]), btl: num_(m[2]) });
+    last = re.lastIndex;
+  }
+  return out;
+}
+
+/* =====================================================================
+ * Storage adapters
+ *   Store.rows(name)            -> array of row arrays (no header)
+ *   Store.append(name, rows)
+ *   Store.update(name, idx, row)
+ *   Store.remove(name, idx)     (physical delete; Inventory/User/Groups only)
+ *   Store.replaceAll(name, rows)
+ * ===================================================================== */
+var Store = null;
+// The INR spreadsheet, used when this script is not bound to a sheet (a SPREADSHEET_ID script property overrides it)
+var DEFAULT_SPREADSHEET_ID = '1K6YeTjk7QBXoZueysBwYjmHp260eLnnUPYZWNdEVTxY';
+
+function sheetStore_() {
+  var memo = {};
+  var ss = null;
+  function book() {
+    if (!ss) {
+      ss = SpreadsheetApp.getActiveSpreadsheet();
+      if (!ss) {
+        var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || DEFAULT_SPREADSHEET_ID;
+        if (!id) throw new Error('No spreadsheet. Bind this script to a sheet or set the SPREADSHEET_ID script property.');
+        ss = SpreadsheetApp.openById(id);
+      }
+    }
+    return ss;
+  }
+  var byName = null;
+  function sheet(name, create) {
+    var want = name.toLowerCase();
+    if (!byName) { byName = {}; book().getSheets().forEach(function (x) { byName[x.getName().trim().toLowerCase()] = x; }); }
+    if (byName[want]) return byName[want];
+    if (!create) return null;
+    var sh = book().insertSheet(name);
+    byName[want] = sh;
+    sh.getRange(1, 1, 1, SCHEMA[name].length).setValues([SCHEMA[name]]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    (TEXT_COLUMNS[name] || []).forEach(function (c) { sh.getRange(1, c, sh.getMaxRows(), 1).setNumberFormat('@'); });
+    return sh;
+  }
+  function width(name) { return SCHEMA[name].length; }
+  function clean(name, row) {
+    var w = width(name), out = [];
+    for (var i = 0; i < w; i++) {
+      var v = row[i];
+      out.push(v === undefined || v === null ? '' : (v instanceof Date ? normDate_(v) : v));
+    }
+    return out;
+  }
+  return {
+    sheet: sheet,
+    rows: function (name) {
+      if (memo[name]) return memo[name];
+      var sh = sheet(name, false);
+      if (!sh) return (memo[name] = []);
+      var vals = sh.getDataRange().getValues(); // one call per sheet
+      if (vals.length < 2) return (memo[name] = []);
+      return (memo[name] = vals.slice(1).map(function (r) { return clean(name, r); }));
+    },
+    append: function (name, rows) {
+      if (!rows.length) return;
+      var sh = sheet(name, true);
+      var data = this.rows(name);
+      rows = rows.map(function (r) { return clean(name, r); });
+      sh.getRange(data.length + 2, 1, rows.length, width(name)).setValues(rows);
+      rows.forEach(function (r) { data.push(r); });
+    },
+    update: function (name, idx, row) {
+      var sh = sheet(name, true);
+      row = clean(name, row);
+      sh.getRange(idx + 2, 1, 1, width(name)).setValues([row]);
+      this.rows(name)[idx] = row;
+    },
+    remove: function (name, idx) {
+      sheet(name, true).deleteRow(idx + 2);
+      this.rows(name).splice(idx, 1);
+    },
+    replaceAll: function (name, rows) {
+      var sh = sheet(name, true);
+      var last = sh.getLastRow();
+      if (last >= 2) sh.getRange(2, 1, last - 1, width(name)).clearContent();
+      rows = rows.map(function (r) { return clean(name, r); });
+      if (rows.length) sh.getRange(2, 1, rows.length, width(name)).setValues(rows);
+      memo[name] = rows;
+    }
+  };
+}
+
+/* Browser demo store (localStorage) — used only by index.html in Demo mode */
+function memoryStore_(tables, persist) {
+  function t(name) { if (!tables[name]) tables[name] = []; return tables[name]; }
+  function pad(name, r) { var w = SCHEMA[name].length, o = []; for (var i = 0; i < w; i++) o.push(r[i] === undefined || r[i] === null ? '' : r[i]); return o; }
+  return {
+    rows: t,
+    append: function (n, rows) { rows.forEach(function (r) { t(n).push(pad(n, r)); }); persist && persist(); },
+    update: function (n, i, row) { t(n)[i] = pad(n, row); persist && persist(); },
+    remove: function (n, i) { t(n).splice(i, 1); persist && persist(); },
+    replaceAll: function (n, rows) { tables[n] = rows.map(function (r) { return pad(n, r); }); persist && persist(); }
+  };
+}
+
+function withLock_(fn) {
+  if (typeof LockService === 'undefined') return fn();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* =====================================================================
+ * Web app entry points (Apps Script)
+ * ===================================================================== */
+function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) || 'ping';
+  return jsonOut_(handle_(action, {}));
+}
+
+function doPost(e) {
+  var body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (err) {
+    return jsonOut_({ success: false, error: 'Bad request body' });
+  }
+  return jsonOut_(handle_(body.action, body.payload || {}));
+}
+
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function handle_(action, payload) {
+  try {
+    if (!Store) Store = sheetStore_();
+    var fn = action && action.charAt(0) !== '_' ? API[action] : null;
+    if (!fn) return { success: false, error: 'Unknown action: ' + action };
+    var res = fn(payload || {}) || {};
+    res.success = true;
+    return res;
+  } catch (err) {
+    return { success: false, error: String(err && err.message || err) };
+  }
+}
+
+/* Run once from the Apps Script editor */
+function setup() {
+  Store = sheetStore_();
+  return API.setup({});
+}
+
+/* =====================================================================
+ * API (each action receives a payload and returns an object)
+ * ===================================================================== */
+var READ_TABLES = ['Inventory', 'Raw_data', 'Groups', 'Others', 'User', 'Announcements'];
+
+function tables_() {
+  var o = {};
+  READ_TABLES.forEach(function (n) { o[n] = Store.rows(n); });
+  return o;
+}
+
+function ok_(message, extra) {
+  var r = { message: message || 'Saved', tables: tables_() };
+  if (extra) for (var k in extra) r[k] = extra[k];
+  return r;
+}
+
+function fail_(msg) { throw new Error(msg); }
+
+function requireUser_(p) { if (!str_(p.user)) fail_('Please choose who is recording this (staff name).'); }
+
+/* ----- passcodes ----- */
+function passcodes_() {
+  var map = {};
+  Store.rows('Settings').forEach(function (r, i) { map[str_(r[0])] = { value: str_(r[1]), row: i }; });
+  return map;
+}
+
+function defaultPasscode_(scope) { return scope === 'settings_access' ? '0000' : '1234'; }
+
+function checkPasscode_(scope, code) {
+  if (PASSCODE_SCOPES.indexOf(scope) < 0) fail_('Unknown passcode scope');
+  var map = passcodes_();
+  var expected = map[scope] ? map[scope].value : defaultPasscode_(scope);
+  if (str_(code) !== expected) fail_('Wrong passcode');
+}
+
+/* ----- inventory helpers ----- */
+function findRowIndex_(sheet, col, value) {
+  var rows = Store.rows(sheet);
+  for (var i = 0; i < rows.length; i++) if (str_(rows[i][col]) === str_(value)) return i;
+  return -1;
+}
+
+function currentModel_() { return buildModel_(tables_()); }
+
+function newTxnId_(type) {
+  var existing = {};
+  Store.rows('Raw_data').forEach(function (r) { existing[str_(r[1])] = 1; });
+  return uniqueId_((TXN_PREFIX[type] || 'TXN') + '-' + stamp14_(), existing);
+}
+
+function rawRow_(o) {
+  return [o.date || today_(), o.id, o.type, o.hn || '', o.itemId || '', o.qty || 0, o.from || '',
+    o.to || '', o.disease || '', o.procedure || '', o.shift || '', o.tech || '', o.note || '',
+    o.contrast || '', ''];
+}
+
+/* Auto-group: ungrouped items sharing an HO Item ID join/create a group */
+function syncAutoGroups_() {
+  var inv = Store.rows('Inventory');
+  var groups = Store.rows('Groups');
+  var groupByHo = {};
+  groups.forEach(function (g) { var ho = str_(g[2]); if (ho) groupByHo[ho] = str_(g[0]); });
+  var byHo = {};
+  inv.forEach(function (r, i) {
+    var ho = str_(r[1]);
+    if (!ho || str_(r[21]) || isTrue_(r[17])) return;
+    (byHo[ho] = byHo[ho] || []).push(i);
+  });
+  var existing = {};
+  groups.forEach(function (g) { existing[str_(g[0])] = 1; });
+  Object.keys(byHo).forEach(function (ho) {
+    var idxs = byHo[ho];
+    var gid = groupByHo[ho];
+    if (!gid) {
+      if (idxs.length < 2) return;
+      var first = inv[idxs[0]];
+      gid = uniqueId_('GRP-' + stamp14_(), existing);
+      existing[gid] = 1;
+      Store.append('Groups', [[gid, str_(first[2]), ho, num_(first[4]), num_(first[5]), num_(first[9]), '', '[]']]);
+      groupByHo[ho] = gid;
+    }
+    idxs.forEach(function (i) { var r = inv[i].slice(); r[21] = gid; Store.update('Inventory', i, r); });
+  });
+}
+
+/* Push a group's shared prices to member rows */
+function propagateGroupPrices_(gid) {
+  var gi = findRowIndex_('Groups', 0, gid);
+  if (gi < 0) return;
+  var g = Store.rows('Groups')[gi];
+  Store.rows('Inventory').forEach(function (r, i) {
+    if (str_(r[21]) !== gid) return;
+    var n = r.slice();
+    n[4] = isTrue_(r[16]) ? 0 : num_(g[3]);
+    n[5] = num_(g[4]);
+    Store.update('Inventory', i, n);
+  });
+}
+
+var API = {
+  ping: function () { return { version: INR_VERSION, time: nowStamp_() }; },
+
+  setup: function () {
+    Object.keys(SCHEMA).forEach(function (n) { if (Store.sheet) Store.sheet(n, true); });
+    // Seed passcodes
+    var pc = passcodes_();
+    var add = [];
+    PASSCODE_SCOPES.forEach(function (s) { if (!pc[s]) add.push([s, defaultPasscode_(s), nowStamp_()]); });
+    if (add.length) Store.append('Settings', add);
+    // Seed dropdown lists only if Others is empty
+    if (!Store.rows('Others').length) API._writeLists(DEFAULT_LISTS);
+    return { message: 'Setup complete', version: INR_VERSION };
+  },
+
+  getData: function () {
+    // First run on an empty spreadsheet: create the tabs, passcodes and lists automatically
+    if (Store.sheet && !Store.sheet('Settings', false)) withLock_(function () { API.setup({}); });
+    return { tables: tables_(), version: INR_VERSION };
+  },
+
+  /* ---------------- Inventory ---------------- */
+  saveItem: function (p) {
+    return withLock_(function () {
+      requireUser_(p);
+      var name = str_(p.name), cat = str_(p.category);
+      if (!name) fail_('Device name is required');
+      if (!cat) fail_('Category is required');
+      var inv = Store.rows('Inventory');
+      var isNew = !!p.isNew || !p.itemId;
+      var idx = isNew ? -1 : findRowIndex_('Inventory', 0, p.itemId);
+      if (!isNew && idx < 0) fail_('Item not found');
+      for (var i = 0; i < inv.length; i++) {
+        if (i !== idx && str_(inv[i][2]).toLowerCase() === name.toLowerCase()) fail_('Another item already uses the name "' + name + '"');
+      }
+      var free = !!p.free;
+      var model = currentModel_();
+      var date = today_();
+      var raws = [];
+      var row;
+      if (isNew) {
+        var existing = {};
+        inv.forEach(function (r) { existing[str_(r[0])] = 1; });
+        var itemId = str_(p.itemId) || uniqueId_(categoryPrefix_(cat) + '-' + stamp12_(), existing);
+        if (existing[itemId]) fail_('Item ID already exists');
+        row = [itemId, str_(p.hoId), name, cat, free ? 0 : num_(p.buy), num_(p.sell), 0, 0, 0,
+          free ? 0 : num_(p.hoStock), 0, 0, 0, num_(p.orderEst), 0, num_(p.safety), free ? 'TRUE' : '',
+          '', '', str_(p.notes), str_(p.company), '', ''];
+        Store.append('Inventory', [row]);
+        var addId = newTxnId_('Add Device');
+        raws.push(rawRow_({ date: date, id: addId, type: 'Add Device', itemId: itemId, tech: p.user, note: 'Added: ' + name }));
+        var initId = newTxnId_('Stock In');
+        if (num_(p.main) > 0) raws.push(rawRow_({ date: date, id: initId, type: 'Stock In', itemId: itemId, qty: num_(p.main), to: 'Main', tech: p.user, note: 'Initial Stock' }));
+        if (num_(p.retail) > 0) raws.push(rawRow_({ date: date, id: initId + '-R', type: 'Stock In', itemId: itemId, qty: num_(p.retail), to: 'Retail', tech: p.user, note: 'Initial Stock' }));
+        Store.append('Raw_data', raws);
+        syncAutoGroups_();
+        return ok_('Item added', { itemId: itemId });
+      }
+      var old = inv[idx];
+      row = old.slice();
+      row[1] = str_(p.hoId); row[2] = name; row[3] = cat;
+      row[4] = free ? 0 : num_(p.buy); row[5] = num_(p.sell);
+      row[9] = free ? 0 : num_(p.hoStock); row[13] = num_(p.orderEst); row[15] = num_(p.safety);
+      row[16] = free ? 'TRUE' : ''; row[19] = str_(p.notes); row[20] = str_(p.company);
+      if (str_(old[1]) !== str_(p.hoId) && str_(old[21]) && str_(old[21]) !== 'UNGROUPED') row[21] = '';
+      Store.update('Inventory', idx, row);
+      var cur = model.itemsById[str_(old[0])];
+      var edtId = newTxnId_('Edit Device');
+      raws.push(rawRow_({ date: date, id: edtId, type: 'Edit Device', itemId: old[0], tech: p.user, note: 'Edited: ' + name }));
+      if (cur && p.main !== undefined && p.main !== '' && num_(p.main) !== cur.main) {
+        raws.push(rawRow_({ date: date, id: newTxnId_('Adjustment'), type: 'Adjustment', itemId: old[0], qty: num_(p.main) - cur.main, from: 'Main', tech: p.user, note: 'Actual: ' + num_(p.main) + ' (edit item)' }));
+      }
+      if (cur && p.retail !== undefined && p.retail !== '' && num_(p.retail) !== cur.retail) {
+        raws.push(rawRow_({ date: date, id: newTxnId_('Adjustment') + '-R', type: 'Adjustment', itemId: old[0], qty: num_(p.retail) - cur.retail, from: 'Retail', tech: p.user, note: 'Actual: ' + num_(p.retail) + ' (edit item)' }));
+      }
+      Store.append('Raw_data', raws);
+      syncAutoGroups_();
+      if (str_(row[21]) && str_(row[21]) !== 'UNGROUPED') propagateGroupPrices_(str_(row[21]));
+      return ok_('Item updated', { itemId: old[0] });
+    });
+  },
+
+  deleteItem: function (p) {
+    return withLock_(function () {
+      checkPasscode_('delete_stock', p.passcode);
+      var idx = findRowIndex_('Inventory', 0, p.itemId);
+      if (idx < 0) fail_('Item not found');
+      var used = Store.rows('Raw_data').some(function (r) {
+        return str_(r[4]) === str_(p.itemId) && !isDeleted_(r[14]) && !AUDIT_TYPES[str_(r[2])];
+      });
+      if (used) fail_('This item has stock movements or cases, so it cannot be deleted (history would lose its name). Adjust its stock to 0 instead.');
+      Store.remove('Inventory', idx);
+      return ok_('Item deleted');
+    });
+  },
+
+  setItemFree: function (p) {
+    return withLock_(function () {
+      var idx = findRowIndex_('Inventory', 0, p.itemId);
+      if (idx < 0) fail_('Item not found');
+      var r = Store.rows('Inventory')[idx].slice();
+      r[16] = p.free ? 'TRUE' : '';
+      if (p.free) { r[4] = 0; r[9] = 0; }
+      Store.update('Inventory', idx, r);
+      return ok_(p.free ? 'Marked as free item' : 'Marked as paid item');
+    });
+  },
+
+  /* ---------------- Stock movements ----------------
+   * payload: { user, date, note, lines:[{itemId, qty, from, to}] }
+   * kind 'in'  : external arrival (from '') into Main/Retail/Buffer  -> 'Stock In'
+   * kind 'move': between locations                                  -> 'Stock In' with from/to (original convention)
+   * kind 'out' : leaves the unit from a location                    -> 'Stock Out'
+   */
+  stockMove: function (p) {
+    return withLock_(function () {
+      requireUser_(p);
+      var lines = (p.lines || []).filter(function (l) { return str_(l.itemId) && num_(l.qty) > 0; });
+      if (!lines.length) fail_('Add at least one item with quantity > 0');
+      var model = currentModel_();
+      lines.forEach(function (l) { if (!model.itemsById[str_(l.itemId)]) fail_('Unknown item: ' + l.itemId); });
+      var type = p.kind === 'out' ? 'Stock Out' : 'Stock In';
+      var base = newTxnId_(type);
+      var rows = lines.map(function (l, i) {
+        var from = p.kind === 'in' ? '' : str_(l.from);
+        var to = p.kind === 'out' ? '' : str_(l.to);
+        if (p.kind === 'move' && (!from || !to || from === to)) fail_('Choose two different locations to move between');
+        return rawRow_({ date: normDate_(p.date) || today_(), id: lines.length > 1 ? base + '-' + (i + 1) : base, type: type, itemId: l.itemId, qty: num_(l.qty), from: from, to: to, tech: p.user, note: str_(p.note) });
+      });
+      Store.append('Raw_data', rows);
+      return ok_(rows.length + ' movement(s) saved');
+    });
+  },
+
+  /* payload: { user, date, note, lines:[{itemId, location, actual}] } */
+  adjust: function (p) {
+    return withLock_(function () {
+      requireUser_(p);
+      var model = currentModel_();
+      var base = newTxnId_('Adjustment');
+      var rows = [];
+      (p.lines || []).forEach(function (l) {
+        var it = model.itemsById[str_(l.itemId)];
+        if (!it || l.actual === '' || l.actual === undefined || l.actual === null) return;
+        var loc = LOCATIONS.indexOf(l.location) >= 0 ? l.location : 'Main';
+        var cur = it[loc.toLowerCase()];
+        var delta = num_(l.actual) - cur;
+        if (delta === 0) return;
+        rows.push(rawRow_({ date: normDate_(p.date) || today_(), id: base, type: 'Adjustment', itemId: it.itemId, qty: delta, from: loc, tech: p.user, note: ('Actual: ' + num_(l.actual) + (p.note ? ' — ' + p.note : '')) }));
+      });
+      if (!rows.length) fail_('No changes: the counts match the system');
+      rows.forEach(function (r, i) { if (rows.length > 1) r[1] = base + '-' + (i + 1); });
+      Store.append('Raw_data', rows);
+      return ok_(rows.length + ' adjustment(s) saved');
+    });
+  },
+
+  /* payload: { user, lines:[{targetId (item or group id), hoStock}] } */
+  hoCheck: function (p) {
+    return withLock_(function () {
+      requireUser_(p);
+      var date = today_();
+      var base = newTxnId_('HO Check');
+      var rows = [];
+      (p.lines || []).forEach(function (l) {
+        if (l.hoStock === '' || l.hoStock === undefined || l.hoStock === null) return;
+        var id = str_(l.targetId), val = num_(l.hoStock);
+        var gi = findRowIndex_('Groups', 0, id);
+        var old;
+        if (gi >= 0) {
+          var g = Store.rows('Groups')[gi].slice();
+          old = num_(g[5]); g[5] = val; g[6] = date;
+          Store.update('Groups', gi, g);
+        } else {
+          var ii = findRowIndex_('Inventory', 0, id);
+          if (ii < 0) return;
+          var r = Store.rows('Inventory')[ii].slice();
+          if (isTrue_(r[16])) return;
+          old = num_(r[9]); r[9] = val; r[22] = date;
+          Store.update('Inventory', ii, r);
+        }
+        rows.push(rawRow_({ date: date, id: base, type: 'HO Check', itemId: id, tech: p.user, note: 'HO Stock: ' + old + ' -> ' + val }));
+      });
+      if (!rows.length) fail_('Enter at least one HO count');
+      Store.append('Raw_data', rows);
+      return ok_('HO stock updated for ' + rows.length + ' item(s)');
+    });
+  },
+
+  deleteTxn: function (p) {
+    return withLock_(function () {
+      checkPasscode_(p.scope === 'delete_cases' || p.scope === 'delete_swap' ? p.scope : 'delete_stock', p.passcode);
+      var n = API._softDeleteTxn(p.txnId);
+      if (!n) fail_('Transaction not found');
+      return ok_('Deleted ' + n + ' row(s)');
+    });
+  },
+
+  _softDeleteTxn: function (txnId) {
+    var n = 0;
+    Store.rows('Raw_data').forEach(function (r, i) {
+      if (str_(r[1]) === str_(txnId) && !isDeleted_(r[14])) {
+        var x = r.slice(); x[14] = 'DELETED'; Store.update('Raw_data', i, x); n++;
+      }
+    });
+    if (n) quotaUntrack_(str_(txnId));
+    return n;
+  },
+
+  /* ---------------- Cases (Procedure Use) ----------------
+   * payload: { user, date, hn, disease, shift, procedures[], techs[], notes,
+   *            devices:[{itemId, qty, volumeMl}], editOf? , passcode? }
+   */
+  saveCase: function (p) {
+    return withLock_(function () {
+      var hn = str_(p.hn);
+      if (!hn) fail_('Patient HN is required');
+      var procs = (p.procedures || []).map(str_).filter(Boolean);
+      if (!procs.length) fail_('Choose at least one procedure');
+      var techs = (p.techs || []).map(str_).filter(Boolean);
+      if (!techs.length) fail_('Choose at least one technologist');
+      var model = currentModel_();
+      var devices = (p.devices || []).filter(function (d) { return str_(d.itemId); });
+      var contrastParts = [];
+      devices.forEach(function (d) {
+        var it = model.itemsById[str_(d.itemId)];
+        if (!it) fail_('Unknown item: ' + d.itemId);
+        if (!(num_(d.qty) > 0)) fail_('Quantity must be more than 0 for ' + it.name);
+        if (isContrast_(it.category)) {
+          if (!(num_(d.volumeMl) > 0)) fail_('Enter the volume (ml) used for ' + it.name);
+          contrastParts.push(it.name + ' (' + num_(d.volumeMl) + ' ml, ' + num_(d.qty) + ' btl)');
+        }
+      });
+      if (p.editOf) {
+        checkPasscode_('delete_cases', p.passcode);
+        if (!API._softDeleteTxn(p.editOf)) fail_('Original case not found');
+      }
+      var id = newTxnId_('Procedure Use');
+      var base = {
+        date: normDate_(p.date) || today_(), id: id, type: 'Procedure Use', hn: hn, from: 'Retail',
+        disease: str_(p.disease), procedure: procs.join(', '), shift: str_(p.shift),
+        tech: techs.join(', '), note: str_(p.notes), contrast: contrastParts.join(', ')
+      };
+      var rows = devices.length ? devices.map(function (d) {
+        var o = {}; for (var k in base) o[k] = base[k];
+        o.itemId = str_(d.itemId); o.qty = num_(d.qty);
+        return rawRow_(o);
+      }) : [rawRow_(base)];
+      quotaCheck_(devices);
+      Store.append('Raw_data', rows);
+      if (devices.length) quotaTrack_(base, devices);
+      return ok_(p.editOf ? 'Case updated' : 'Case saved', { txnId: id });
+    });
+  },
+
+  /* ---------------- Groups ---------------- */
+  saveGroup: function (p) {
+    return withLock_(function () {
+      var name = str_(p.name);
+      if (!name) fail_('Group name is required');
+      var groups = Store.rows('Groups');
+      var idx = p.groupId ? findRowIndex_('Groups', 0, p.groupId) : -1;
+      groups.forEach(function (g, i) { if (i !== idx && str_(g[1]).toLowerCase() === name.toLowerCase()) fail_('A group with this name already exists'); });
+      var order = JSON.stringify((p.order || []).map(String));
+      var gid;
+      if (idx < 0) {
+        var ex = {}; groups.forEach(function (g) { ex[str_(g[0])] = 1; });
+        gid = uniqueId_('GRP-' + stamp14_(), ex);
+        Store.append('Groups', [[gid, name, str_(p.hoId), num_(p.buy), num_(p.sell), num_(p.hoStock), '', order]]);
+      } else {
+        var g = groups[idx].slice();
+        gid = str_(g[0]);
+        g[1] = name; g[2] = str_(p.hoId); g[3] = num_(p.buy); g[4] = num_(p.sell); g[5] = num_(p.hoStock);
+        if (p.order) g[7] = order;
+        Store.update('Groups', idx, g);
+      }
+      (p.memberIds || []).forEach(function (id) { API._assign(id, gid); });
+      propagateGroupPrices_(gid);
+      return ok_('Group saved', { groupId: gid });
+    });
+  },
+
+  _assign: function (itemId, gid) {
+    var i = findRowIndex_('Inventory', 0, itemId);
+    if (i < 0) return;
+    var r = Store.rows('Inventory')[i].slice();
+    r[21] = gid;
+    Store.update('Inventory', i, r);
+  },
+
+  assignToGroup: function (p) {
+    return withLock_(function () {
+      if (findRowIndex_('Groups', 0, p.groupId) < 0) fail_('Group not found');
+      API._assign(p.itemId, p.groupId);
+      propagateGroupPrices_(p.groupId);
+      return ok_('Item added to group');
+    });
+  },
+
+  removeFromGroup: function (p) {
+    return withLock_(function () {
+      API._assign(p.itemId, 'UNGROUPED');
+      return ok_('Item removed from group');
+    });
+  },
+
+  deleteGroup: function (p) {
+    return withLock_(function () {
+      checkPasscode_('delete_settings', p.passcode);
+      var idx = findRowIndex_('Groups', 0, p.groupId);
+      if (idx < 0) fail_('Group not found');
+      var members = Store.rows('Inventory').filter(function (r) { return str_(r[21]) === str_(p.groupId); }).length;
+      if (members) fail_('Remove all ' + members + ' item(s) from the group first');
+      Store.remove('Groups', idx);
+      return ok_('Group deleted');
+    });
+  },
+
+  /* ---------------- Lists (Others sheet) ---------------- */
+  _writeLists: function (lists) {
+    var max = 0;
+    LIST_KEYS.forEach(function (k) { max = Math.max(max, (lists[k] || []).length); });
+    var rows = [];
+    for (var i = 0; i < max; i++) rows.push(LIST_KEYS.map(function (k) { return (lists[k] || [])[i] || ''; }));
+    Store.replaceAll('Others', rows);
+  },
+
+  saveList: function (p) {
+    return withLock_(function () {
+      if (LIST_KEYS.indexOf(p.key) < 0) fail_('Unknown list');
+      var lists = readLists_(Store.rows('Others'));
+      var next = (p.list || []).map(str_).filter(Boolean);
+      var removed = lists[p.key].filter(function (v) { return next.indexOf(v) < 0; });
+      if (removed.length) checkPasscode_('delete_settings', p.passcode);
+      lists[p.key] = next;
+      API._writeLists(lists);
+      return ok_('List saved');
+    });
+  },
+
+  /* ---------------- Users ---------------- */
+  saveUser: function (p) {
+    return withLock_(function () {
+      var name = str_(p.name), nick = str_(p.nickname);
+      if (!name || !nick) fail_('First name and nickname are required');
+      var rows = Store.rows('User');
+      var idx = p.row === undefined || p.row === null || p.row === '' ? -1 : num_(p.row);
+      rows.forEach(function (r, i) { if (i !== idx && str_(r[2]).toLowerCase() === nick.toLowerCase()) fail_('Nickname already used'); });
+      var row = [name, str_(p.surname), nick, str_(p.position), str_(p.authorization) || 'Staff', str_(p.phone), str_(p.dob)];
+      if (idx < 0) Store.append('User', [row]); else Store.update('User', idx, row);
+      return ok_('Staff saved');
+    });
+  },
+
+  deleteUser: function (p) {
+    return withLock_(function () {
+      checkPasscode_('delete_settings', p.passcode);
+      var rows = Store.rows('User');
+      var idx = num_(p.row);
+      if (!rows[idx] || str_(rows[idx][2]) !== str_(p.nickname)) fail_('Staff not found (list changed — refresh and try again)');
+      Store.remove('User', idx);
+      return ok_('Staff deleted');
+    });
+  },
+
+  /* ---------------- Passcodes ---------------- */
+  verifyPasscode: function (p) { checkPasscode_(p.scope, p.passcode); return { message: 'OK' }; },
+
+  updatePasscode: function (p) {
+    return withLock_(function () {
+      checkPasscode_('settings_access', p.adminPasscode);
+      if (PASSCODE_SCOPES.indexOf(p.scope) < 0) fail_('Unknown passcode scope');
+      var v = str_(p.newPasscode);
+      if (v.length < 4) fail_('Passcode must be at least 4 characters');
+      var map = passcodes_();
+      if (map[p.scope]) Store.update('Settings', map[p.scope].row, [p.scope, v, nowStamp_()]);
+      else Store.append('Settings', [[p.scope, v, nowStamp_()]]);
+      return { message: 'Passcode updated' };
+    });
+  },
+
+  /* ---------------- Announcements ---------------- */
+  saveAnnouncement: function (p) {
+    return withLock_(function () {
+      var title = str_(p.title);
+      if (!title) fail_('Title is required');
+      var rows = Store.rows('Announcements');
+      var stamp = nowStamp_().slice(0, 16);
+      var idx = p.id ? findRowIndex_('Announcements', 0, p.id) : -1;
+      if (idx < 0) {
+        var maxP = 0; rows.forEach(function (r) { if (!isDeleted_(r[6])) maxP = Math.max(maxP, num_(r[3])); });
+        var ex = {}; rows.forEach(function (r) { ex[str_(r[0])] = 1; });
+        Store.append('Announcements', [[uniqueId_('ANN-' + stamp12_(), ex), title, str_(p.content), maxP + 1, str_(p.badge) || 'Info', stamp, '']]);
+      } else {
+        var r = rows[idx].slice();
+        r[1] = title; r[2] = str_(p.content); r[4] = str_(p.badge) || 'Info'; r[5] = stamp;
+        Store.update('Announcements', idx, r);
+      }
+      return ok_('Announcement saved');
+    });
+  },
+
+  deleteAnnouncement: function (p) {
+    return withLock_(function () {
+      checkPasscode_('delete_home', p.passcode);
+      var idx = findRowIndex_('Announcements', 0, p.id);
+      if (idx < 0) fail_('Announcement not found');
+      var r = Store.rows('Announcements')[idx].slice(); r[6] = 'DELETED';
+      Store.update('Announcements', idx, r);
+      return ok_('Announcement deleted');
+    });
+  },
+
+  reorderAnnouncements: function (p) {
+    return withLock_(function () {
+      (p.ids || []).forEach(function (id, n) {
+        var idx = findRowIndex_('Announcements', 0, id);
+        if (idx < 0) return;
+        var r = Store.rows('Announcements')[idx].slice(); r[3] = n + 1;
+        Store.update('Announcements', idx, r);
+      });
+      return ok_('Order saved');
+    });
+  }
+};
+
+/* =====================================================================
+ * Round 2 — Swap & Loan, Assets, Procurement
+ * (same sheet layouts as the original system)
+ * ===================================================================== */
+SCHEMA.Exchange_Quotas = ['Quota ID', 'Created Date', 'Physical Item ID', 'Substituted Item ID', 'Total Quota',
+  'Current Used', 'Status', 'Notes', 'Case History JSON', 'Deleted'];
+SCHEMA.Consignment_Hold = ['Hold ID', 'Date Deposited', 'Vendor Name', 'Contact Person', 'Contact Phone', 'Item ID',
+  'Item Name', 'Quantity', 'Status', 'Notes', 'Pickup Date', 'Pickup Rep', 'Deleted'];
+SCHEMA.Loans_Transfers = ['Loan ID', 'Date', 'Scope', 'Direction', 'Department', 'Doc No', 'Item ID', 'Item Name',
+  'Total Qty', 'Returned Qty', 'Status', 'Notes', 'Return History JSON', 'Tech/Staff', 'Location', 'Deleted'];
+SCHEMA.Assets = ['Asset ID', 'Hospital Asset Code', 'Serial Number', 'Asset Name', 'Category', 'Room', 'Status',
+  'Photo URL', 'Acquisition Date', 'Warranty Expiration', 'Notes', 'Maintenance History JSON', 'Damage Info JSON',
+  'Updated At', 'Deleted'];
+SCHEMA.EBidding = ['E-Bidding ID', 'Fiscal Year', 'Status', 'HO Item ID', 'Device Name', 'Unit Price',
+  'Budget Plan Quantity', 'E-Bidding Company', 'Remarks', 'Deleted'];
+SCHEMA.Contracts = ['Contract Record ID', 'Linked E-Bidding ID', 'Fiscal Year', 'Contract Number', 'Contract Start Date',
+  'Contract End Date', 'HO Item ID', 'Device Name', 'Unit Price', 'Company', 'Total Contract Quantity', 'Status',
+  'Remarks', 'Deleted'];
+SCHEMA.Contract_PO = ['PO Record ID', 'Linked Contract Record ID', 'PO Issue Date', 'Unit Price', 'Ordered Quantity',
+  'Status', 'Remarks', 'Deleted'];
+SCHEMA.Specific_Purchase = ['Specific Purchase ID', 'PO Issue Date', 'Fiscal Year', 'HO Item ID', 'Device Name',
+  'Unit Price', 'Company', 'Budget Plan Quantity', 'Ordered Quantity', 'Status', 'Remarks', 'Deleted'];
+SCHEMA.Receiving = ['Receiving ID', 'Source Type', 'Source Record ID', 'Receiving Date', 'HO Item ID', 'Device Name',
+  'Unit Price', 'Quantity on Receiving/Disbursement Document', 'Company/Vendor', 'Item ID Allocation',
+  'Stock-In Transaction ID', 'Status', 'Remarks', 'Deleted'];
+
+TEXT_COLUMNS.Exchange_Quotas = [1, 3, 4];
+TEXT_COLUMNS.Consignment_Hold = [1, 5, 6];
+TEXT_COLUMNS.Loans_Transfers = [1, 6, 7];
+TEXT_COLUMNS.Assets = [1, 2, 3];
+TEXT_COLUMNS.EBidding = [1, 2, 4];
+TEXT_COLUMNS.Contracts = [1, 2, 3, 4, 7];
+TEXT_COLUMNS.Contract_PO = [1, 2];
+TEXT_COLUMNS.Specific_Purchase = [1, 3, 4];
+TEXT_COLUMNS.Receiving = [1, 3, 5, 11];
+
+READ_TABLES.push('Exchange_Quotas', 'Consignment_Hold', 'Loans_Transfers', 'Assets', 'EBidding', 'Contracts',
+  'Contract_PO', 'Specific_Purchase', 'Receiving');
+
+var LOAN_IN = 'We Borrowed (Inward)', LOAN_OUT = 'They Borrowed (Outward)';
+var ASSET_CATEGORIES = ['Medical Device', 'IT & Electronics', 'Furniture & Office', 'General Tools'];
+var ASSET_ACTIVE = ['Active', 'Under Repair', 'Standby'];
+var ASSET_ARCHIVE = ['Damaged', 'Condemned'];
+
+function parseJson_(v, d) {
+  var s = str_(v);
+  if (!s) return d;
+  try { var x = JSON.parse(s); return x === null || x === undefined ? d : x; } catch (e) { return d; }
+}
+function rowsOf_(t, name) { return t[name] || []; }
+function recIdx_(sheet, id) { var i = findRowIndex_(sheet, 0, id); if (i < 0) fail_('Record not found'); return i; }
+function newRecId_(sheet, prefix) {
+  var ex = {};
+  Store.rows(sheet).forEach(function (r) { ex[str_(r[0])] = 1; });
+  return uniqueId_(prefix, ex);
+}
+function setCols_(sheet, idx, cols) {
+  var r = Store.rows(sheet)[idx].slice();
+  for (var k in cols) r[+k] = cols[k];
+  Store.update(sheet, idx, r);
+}
+function newRawId_(prefix) {
+  var ex = {};
+  Store.rows('Raw_data').forEach(function (r) { ex[str_(r[1])] = 1; });
+  return uniqueId_(prefix + '-' + stamp14_(), ex);
+}
+function addDays_(dateStr, n) {
+  var p = normDate_(dateStr).split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2] + n);
+  return d.getFullYear() + '-' + pad2_(d.getMonth() + 1) + '-' + pad2_(d.getDate());
+}
+
+/* ----- File uploads: Google Drive in Apps Script, inline data in demo ----- */
+function assetFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('ASSET_DRIVE_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { } }
+  var f = DriveApp.createFolder('INR Assets');
+  props.setProperty('ASSET_DRIVE_FOLDER_ID', f.getId());
+  return f;
+}
+function saveUpload_(dataUrl, name) {
+  dataUrl = str_(dataUrl);
+  if (!dataUrl) return null;
+  var m = dataUrl.match(/^data:([^;]+);base64,([\s\S]*)$/);
+  if (!m) fail_('Unsupported file');
+  var mime = m[1];
+  if (!/^image\//.test(mime) && mime !== 'application/pdf') fail_('Only images or PDF files');
+  if (m[2].length > 14 * 1024 * 1024) fail_('File is larger than 10 MB');
+  if (typeof DriveApp === 'undefined') return { fileId: '', fileName: name, mimeType: mime, url: dataUrl, viewUrl: dataUrl };
+  var blob = Utilities.newBlob(Utilities.base64Decode(m[2]), mime, name);
+  var f = assetFolder_().createFile(blob);
+  f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  var id = f.getId();
+  return {
+    fileId: id, fileName: name, mimeType: mime,
+    url: /^image\//.test(mime) ? 'https://drive.google.com/thumbnail?id=' + id + '&sz=w1000' : 'https://drive.google.com/file/d/' + id + '/view',
+    viewUrl: 'https://drive.google.com/file/d/' + id + '/view'
+  };
+}
+
+/* ----- Model for round 2 (shared with the browser) ----- */
+function buildExt_(t, M) {
+  var nameOf = function (id) { var it = M && M.itemsById[id]; return it ? it.name : ''; };
+  var today = today_();
+
+  var quotas = [];
+  rowsOf_(t, 'Exchange_Quotas').forEach(function (r, idx) {
+    if (isDeleted_(r[9]) || !str_(r[0])) return;
+    var hist = parseJson_(r[8], []);
+    var pieces = {};
+    hist.forEach(function (h) { if (h.pieceNo) pieces[h.pieceNo] = 1; });
+    var used = hist.length ? Object.keys(pieces).length : num_(r[5]);
+    var total = num_(r[4]);
+    quotas.push({
+      row: idx, id: str_(r[0]), created: normDate_(r[1]), physId: str_(r[2]), subId: str_(r[3]),
+      physName: nameOf(str_(r[2])), subName: nameOf(str_(r[3])), total: total, used: used,
+      status: used >= total ? 'Completed' : 'Active', notes: str_(r[7]), history: hist
+    });
+  });
+
+  var holds = [];
+  rowsOf_(t, 'Consignment_Hold').forEach(function (r, idx) {
+    if (isDeleted_(r[12]) || !str_(r[0])) return;
+    holds.push({
+      row: idx, id: str_(r[0]), date: normDate_(r[1]), vendor: str_(r[2]), contact: str_(r[3]),
+      phone: str_(r[4]).replace(/^'/, ''), itemId: str_(r[5]), itemName: nameOf(str_(r[5])) || str_(r[6]),
+      qty: num_(r[7]), status: str_(r[8]) || 'Holding', notes: str_(r[9]), pickupDate: normDate_(r[10]), pickupRep: str_(r[11])
+    });
+  });
+
+  var loans = [];
+  rowsOf_(t, 'Loans_Transfers').forEach(function (r, idx) {
+    if (isDeleted_(r[15]) || !str_(r[0])) return;
+    var total = num_(r[8]), ret = num_(r[9]);
+    loans.push({
+      row: idx, id: str_(r[0]), date: normDate_(r[1]), scope: str_(r[2]) || 'Internal', direction: str_(r[3]),
+      dept: str_(r[4]), docNo: str_(r[5]), itemId: str_(r[6]), itemName: nameOf(str_(r[6])) || str_(r[7]),
+      total: total, returned: ret, remaining: Math.max(0, total - ret),
+      status: ret <= 0 ? 'Pending' : (ret >= total ? 'Fully Returned' : 'Partial'),
+      notes: str_(r[11]), history: parseJson_(r[12], []), tech: str_(r[13]), location: str_(r[14]) || 'Track Only'
+    });
+  });
+
+  var exMap = {}, exchanges = [];
+  (M ? M.txns : []).forEach(function (x) {
+    if (x.id.indexOf('EXC-') !== 0) return;
+    var e = exMap[x.id];
+    if (!e) { e = exMap[x.id] = { id: x.id, date: x.date, tech: x.tech, note: x.note }; exchanges.push(e); }
+    if (x.type === 'Stock Out') { e.outId = x.itemId; e.outQty = x.qty; e.outLoc = x.from; }
+    else { e.inId = x.itemId; e.inQty = x.qty; e.inLoc = x.to; }
+  });
+  exchanges.forEach(function (e) {
+    e.outName = nameOf(e.outId); e.inName = nameOf(e.inId);
+    var m = /^Vendor exchange: ([^—]*)(?: — (.*))?$/.exec(e.note || '');
+    e.vendor = m ? str_(m[1]) : ''; e.remark = m ? str_(m[2]) : e.note;
+  });
+
+  var assets = [];
+  rowsOf_(t, 'Assets').forEach(function (r, idx) {
+    if (isDeleted_(r[14]) || !str_(r[0])) return;
+    var maint = parseJson_(r[11], []);
+    var damage = parseJson_(r[12], null);
+    var status = str_(r[6]) || 'Active';
+    var last = maint[0] || null;
+    var nextDue = '';
+    maint.forEach(function (m) { if (m.nextDueDate && (!nextDue || m.nextDueDate > nextDue)) nextDue = normDate_(m.nextDueDate); });
+    if (last && last.nextDueDate) nextDue = normDate_(last.nextDueDate);
+    var active = ASSET_ARCHIVE.indexOf(status) < 0;
+    var due = active && !!last && (last.result === 'Action Required' || (!!nextDue && nextDue <= addDays_(today, 30)));
+    assets.push({
+      row: idx, id: str_(r[0]), code: str_(r[1]), serial: str_(r[2]), name: str_(r[3]), category: str_(r[4]),
+      room: str_(r[5]), status: status, photo: str_(r[7]), acquired: normDate_(r[8]), warranty: normDate_(r[9]),
+      notes: str_(r[10]), maint: maint, damage: damage, updated: normDate_(r[13]), active: active,
+      nextDue: nextDue, due: due, warrantyOk: !!normDate_(r[9]) && normDate_(r[9]) >= today
+    });
+  });
+
+  /* procurement */
+  var ebs = [], ebById = {}, cts = [], ctById = {}, pos = [], poById = {}, sps = [], spById = {}, rcs = [], rcById = {};
+  rowsOf_(t, 'EBidding').forEach(function (r, idx) {
+    if (isDeleted_(r[9]) || !str_(r[0])) return;
+    var e = {
+      row: idx, id: str_(r[0]), fy: str_(r[1]), manual: str_(r[2]) || 'Planned', hoId: str_(r[3]), name: str_(r[4]),
+      price: num_(r[5]), qty: num_(r[6]), company: str_(r[7]), remarks: str_(r[8]), contracts: [], allContracts: []
+    };
+    ebs.push(e); ebById[e.id] = e;
+  });
+  rowsOf_(t, 'Contracts').forEach(function (r, idx) {
+    if (isDeleted_(r[13]) || !str_(r[0])) return;
+    var c = {
+      row: idx, id: str_(r[0]), ebId: str_(r[1]), fy: str_(r[2]), no: str_(r[3]), start: normDate_(r[4]), end: normDate_(r[5]),
+      hoId: str_(r[6]), name: str_(r[7]), price: num_(r[8]), company: str_(r[9]), qty: num_(r[10]),
+      cancelled: str_(r[11]) === 'Cancelled', remarks: str_(r[12]), pos: [], allPos: [], ordered: 0
+    };
+    cts.push(c); ctById[c.id] = c;
+  });
+  rowsOf_(t, 'Contract_PO').forEach(function (r, idx) {
+    if (isDeleted_(r[7]) || !str_(r[0])) return;
+    var p = { row: idx, id: str_(r[0]), ctId: str_(r[1]), date: normDate_(r[2]), price: num_(r[3]), qty: num_(r[4]), cancelled: str_(r[5]) === 'Cancelled', remarks: str_(r[6]) };
+    pos.push(p); poById[p.id] = p;
+  });
+  rowsOf_(t, 'Specific_Purchase').forEach(function (r, idx) {
+    if (isDeleted_(r[11]) || !str_(r[0])) return;
+    var s = {
+      row: idx, id: str_(r[0]), date: normDate_(r[1]), fy: str_(r[2]) || (normDate_(r[1]) ? String(fiscalYearBE_(r[1])) : ''),
+      hoId: str_(r[3]), name: str_(r[4]), price: num_(r[5]), company: str_(r[6]), plan: num_(r[7]), qty: num_(r[8]),
+      cancelled: str_(r[9]) === 'Cancelled', remarks: str_(r[10])
+    };
+    sps.push(s); spById[s.id] = s;
+  });
+  var rcBySrc = {};
+  rowsOf_(t, 'Receiving').forEach(function (r, idx) {
+    if (isDeleted_(r[13]) || !str_(r[0])) return;
+    var c = {
+      row: idx, id: str_(r[0]), srcType: str_(r[1]), srcId: str_(r[2]), date: normDate_(r[3]), hoId: str_(r[4]), name: str_(r[5]),
+      price: num_(r[6]), qty: num_(r[7]), company: str_(r[8]), alloc: parseJson_(r[9], []), stockTxn: str_(r[10]),
+      cancelled: str_(r[11]) === 'Cancelled', remarks: str_(r[12])
+    };
+    c.status = c.cancelled ? 'Cancelled' : (c.stockTxn ? 'Completed' : 'Awaiting Delivery');
+    rcs.push(c); rcById[c.id] = c;
+    if (!c.cancelled) rcBySrc[c.srcType + '|' + c.srcId] = c;
+  });
+  pos.forEach(function (p) {
+    var c = ctById[p.ctId];
+    p.contract = c || null;
+    p.receipt = rcBySrc['Contract PO|' + p.id] || null;
+    p.status = p.cancelled ? 'Cancelled' : (p.receipt && p.receipt.status === 'Completed' ? 'Completed' : 'Pending PO');
+    p.name = c ? c.name : ''; p.hoId = c ? c.hoId : ''; p.company = c ? c.company : ''; p.fy = c ? c.fy : '';
+    if (c) { c.allPos.push(p); if (!p.cancelled) { c.pos.push(p); c.ordered += p.qty; } }
+  });
+  cts.forEach(function (c) {
+    c.remaining = c.qty - c.ordered;
+    c.status = c.cancelled ? 'Cancelled' : (c.remaining <= 0 ? 'Completed' : 'In Progress');
+    c.daysLeft = c.end ? Math.round((new Date(c.end) - new Date(today)) / 864e5) : null;
+    var e = ebById[c.ebId];
+    if (e) { e.allContracts.push(c); if (!c.cancelled) e.contracts.push(c); }
+  });
+  ebs.forEach(function (e) {
+    e.status = e.manual === 'Cancelled' ? 'Cancelled' : (e.contracts.length ? 'Contract Awarded' : e.manual);
+    e.awarded = e.contracts.reduce(function (a, c) { return a + c.qty; }, 0);
+  });
+  var spKey = function (s) { return s.fy + '|' + (s.hoId || s.name).toLowerCase(); };
+  var spSum = {};
+  sps.forEach(function (s) { if (!s.cancelled) spSum[spKey(s)] = (spSum[spKey(s)] || 0) + s.qty; });
+  sps.forEach(function (s) {
+    s.receipt = rcBySrc['Specific Purchase|' + s.id] || null;
+    s.status = s.cancelled ? 'Cancelled' : (s.receipt && s.receipt.status === 'Completed' ? 'Completed' : 'Pending PO');
+    s.orderedFy = spSum[spKey(s)] || 0;
+    s.remaining = s.plan - s.orderedFy;
+  });
+  rcs.forEach(function (c) { c.source = c.srcType === 'Contract PO' ? poById[c.srcId] : spById[c.srcId]; });
+
+  return {
+    quotas: quotas, holds: holds, loans: loans, exchanges: exchanges.reverse(), assets: assets,
+    ebs: ebs, ebById: ebById, cts: cts, ctById: ctById, pos: pos, poById: poById, sps: sps, spById: spById,
+    rcs: rcs, rcById: rcById
+  };
+}
+
+function currentExt_() { var t = tables_(); return buildExt_(t, buildModel_(t)); }
+
+/* ----- Substitution quota piece tracking (called from saveCase / deletes) ----- */
+function quotaCheck_(devices) {
+  var rows = Store.rows('Exchange_Quotas'), seen = {};
+  devices.forEach(function (d) {
+    if (!Array.isArray(d.pieces)) return;
+    d.pieces.forEach(function (pc) {
+      var i = recIdx_('Exchange_Quotas', pc.quotaId), r = rows[i], n = num_(pc.pieceNo);
+      if (isDeleted_(r[9]) || str_(r[2]) !== str_(d.itemId)) fail_('Quota does not match the item');
+      if (!(n >= 1 && n <= num_(r[4]))) fail_('Piece ' + n + ' is out of range');
+      if (seen[pc.quotaId + '|' + n] || parseJson_(r[8], []).some(function (h) { return num_(h.pieceNo) === n; })) fail_('Piece ' + n + ' was already used');
+      seen[pc.quotaId + '|' + n] = 1;
+    });
+  });
+}
+function quotaTrack_(base, devices) {
+  var rows = Store.rows('Exchange_Quotas');
+  devices.forEach(function (d) {
+    if (Array.isArray(d.pieces)) {
+      // Pieces chosen on the case form: [{quotaId, pieceNo}]
+      d.pieces.slice(0, num_(d.qty)).forEach(function (pc) {
+        var i = recIdx_('Exchange_Quotas', pc.quotaId);
+        var r = rows[i];
+        if (str_(r[2]) !== str_(d.itemId)) fail_('Quota does not match the item');
+        var total = num_(r[4]), n = num_(pc.pieceNo);
+        if (!(n >= 1 && n <= total)) fail_('Piece ' + n + ' is out of range');
+        var hist = parseJson_(r[8], []);
+        if (hist.some(function (h) { return num_(h.pieceNo) === n; })) fail_('Piece ' + n + ' was already used');
+        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n });
+        var used = {}; hist.forEach(function (h) { used[h.pieceNo] = 1; });
+        var cnt = Object.keys(used).length;
+        setCols_('Exchange_Quotas', i, { 5: cnt, 6: cnt >= total ? 'Completed' : 'Active', 8: JSON.stringify(hist) });
+      });
+      return;
+    }
+    var left = num_(d.qty);
+    for (var i = 0; i < rows.length && left > 0; i++) {
+      var r = rows[i];
+      if (isDeleted_(r[9]) || str_(r[2]) !== str_(d.itemId)) continue;
+      var total = num_(r[4]);
+      var hist = parseJson_(r[8], []);
+      var used = {};
+      hist.forEach(function (h) { used[h.pieceNo] = 1; });
+      var changed = false;
+      for (var n = 1; n <= total && left > 0; n++) {
+        if (used[n]) continue;
+        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n });
+        used[n] = 1; left--; changed = true;
+      }
+      if (changed) {
+        var cnt = Object.keys(used).length;
+        setCols_('Exchange_Quotas', i, { 5: cnt, 6: cnt >= total ? 'Completed' : 'Active', 8: JSON.stringify(hist) });
+      }
+    }
+  });
+}
+function quotaUntrack_(txnId) {
+  Store.rows('Exchange_Quotas').forEach(function (r, i) {
+    if (isDeleted_(r[9])) return;
+    var hist = parseJson_(r[8], []);
+    var keep = hist.filter(function (h) { return h.txnId !== txnId; });
+    if (keep.length === hist.length) return;
+    var used = {};
+    keep.forEach(function (h) { used[h.pieceNo] = 1; });
+    var cnt = Object.keys(used).length;
+    setCols_('Exchange_Quotas', i, { 5: cnt, 6: cnt >= num_(r[4]) ? 'Completed' : 'Active', 8: JSON.stringify(keep) });
+  });
+}
+
+/* ---------------- Swap & Loan ---------------- */
+API.saveQuota = function (p) {
+  return withLock_(function () {
+    var M = currentModel_();
+    var phys = str_(p.physId), sub = str_(p.subId), total = num_(p.total);
+    if (!M.itemsById[phys]) fail_('Choose the item actually used');
+    if (!M.itemsById[sub]) fail_('Choose the substituted item');
+    if (!(total > 0)) fail_('Quota must be more than 0');
+    if (p.id) {
+      var i = recIdx_('Exchange_Quotas', p.id);
+      var r = Store.rows('Exchange_Quotas')[i];
+      var used = num_(r[5]);
+      setCols_('Exchange_Quotas', i, { 2: phys, 3: sub, 4: total, 6: used >= total ? 'Completed' : 'Active', 7: str_(p.notes) });
+      return ok_('Saved');
+    }
+    var id = newRecId_('Exchange_Quotas', 'EXQ-' + stamp12_());
+    Store.append('Exchange_Quotas', [[id, today_(), phys, sub, total, 0, 'Active', str_(p.notes), '[]', '']]);
+    return ok_('Saved');
+  });
+};
+API.deleteQuota = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_swap', p.passcode);
+    setCols_('Exchange_Quotas', recIdx_('Exchange_Quotas', p.id), { 9: 'DELETED' });
+    return ok_('Deleted');
+  });
+};
+
+API.saveHold = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var M = currentModel_();
+    var it = M.itemsById[str_(p.itemId)];
+    if (!it) fail_('Choose an item');
+    var qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Quantity must be more than 0');
+    if (!str_(p.vendor)) fail_('Vendor is required');
+    var date = normDate_(p.date) || today_();
+    var phone = str_(p.phone) ? "'" + str_(p.phone).replace(/^'/, '') : '';
+    if (p.id) {
+      var i = recIdx_('Consignment_Hold', p.id);
+      var r = Store.rows('Consignment_Hold')[i];
+      if (str_(r[8]) === 'Returned') fail_('This hold was already returned');
+      if (str_(r[5]) !== it.itemId) fail_('The item of a hold cannot be changed. Delete it and add a new one.');
+      var delta = qty - num_(r[7]);
+      if (delta) Store.append('Raw_data', [rawRow_({ id: newTxnId_('Adjustment'), type: 'Adjustment', itemId: it.itemId, qty: delta, from: 'Buffer', tech: p.user, note: 'Buffer Hold [' + p.id + '] qty ' + num_(r[7]) + ' → ' + qty })]);
+      setCols_('Consignment_Hold', i, { 1: date, 2: str_(p.vendor), 3: str_(p.contact), 4: phone, 7: qty, 9: str_(p.notes) });
+      return ok_('Saved');
+    }
+    var id = newRecId_('Consignment_Hold', 'CSG-' + stamp12_());
+    Store.append('Consignment_Hold', [[id, date, str_(p.vendor), str_(p.contact), phone, it.itemId, it.name, qty, 'Holding', str_(p.notes), '', '', '']]);
+    Store.append('Raw_data', [rawRow_({ date: date, id: newTxnId_('Stock In'), type: 'Stock In', itemId: it.itemId, qty: qty, to: 'Buffer', tech: p.user, note: 'Buffer Hold [' + id + '] ' + str_(p.vendor) })]);
+    return ok_('Saved');
+  });
+};
+API.returnHold = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    if (!normDate_(p.pickupDate)) fail_('Pickup date is required');
+    if (!str_(p.pickupRep)) fail_('Pickup person is required');
+    var i = recIdx_('Consignment_Hold', p.id);
+    var r = Store.rows('Consignment_Hold')[i];
+    if (str_(r[8]) === 'Returned') fail_('This hold was already returned');
+    Store.append('Raw_data', [rawRow_({ date: normDate_(p.pickupDate), id: newTxnId_('Stock Out'), type: 'Stock Out', itemId: str_(r[5]), qty: num_(r[7]), from: 'Buffer', tech: p.user, note: 'Buffer Return [' + p.id + '] ' + str_(p.pickupRep) })]);
+    setCols_('Consignment_Hold', i, { 8: 'Returned', 10: normDate_(p.pickupDate), 11: str_(p.pickupRep) });
+    return ok_('Saved');
+  });
+};
+API.deleteHold = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_swap', p.passcode);
+    var i = recIdx_('Consignment_Hold', p.id);
+    var r = Store.rows('Consignment_Hold')[i];
+    if (str_(r[8]) !== 'Returned') {
+      Store.append('Raw_data', [rawRow_({ id: newTxnId_('Stock Out'), type: 'Stock Out', itemId: str_(r[5]), qty: num_(r[7]), from: 'Buffer', tech: str_(p.user), note: 'Buffer Hold deleted [' + p.id + ']' })]);
+    }
+    setCols_('Consignment_Hold', i, { 12: 'DELETED' });
+    return ok_('Deleted');
+  });
+};
+
+API.vendorExchange = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var M = currentModel_();
+    var out = M.itemsById[str_(p.outItemId)], inn = M.itemsById[str_(p.inItemId)];
+    if (!out) fail_('Choose the item sent to the vendor');
+    if (!inn) fail_('Choose the item received from the vendor');
+    if (!(num_(p.outQty) > 0) || !(num_(p.inQty) > 0)) fail_('Quantity must be more than 0');
+    if (!str_(p.vendor)) fail_('Vendor is required');
+    var outLoc = LOCATIONS.indexOf(p.outLocation) >= 0 ? p.outLocation : 'Buffer';
+    var inLoc = LOCATIONS.indexOf(p.inLocation) >= 0 ? p.inLocation : 'Main';
+    var id = newRawId_('EXC');
+    var note = 'Vendor exchange: ' + str_(p.vendor) + (str_(p.note) ? ' — ' + str_(p.note) : '');
+    var date = normDate_(p.date) || today_();
+    Store.append('Raw_data', [
+      rawRow_({ date: date, id: id, type: 'Stock Out', itemId: out.itemId, qty: num_(p.outQty), from: outLoc, tech: p.user, note: note }),
+      rawRow_({ date: date, id: id, type: 'Stock In', itemId: inn.itemId, qty: num_(p.inQty), to: inLoc, tech: p.user, note: note })
+    ]);
+    return ok_('Saved');
+  });
+};
+
+API.saveLoan = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var M = currentModel_();
+    var dept = str_(p.dept), scope = p.scope === 'External' ? 'External' : 'Internal';
+    if (!dept) fail_('Department is required');
+    if (scope === 'External' && !str_(p.docNo)) fail_('Document number is required for external loans');
+    var dir = p.direction === LOAN_IN ? LOAN_IN : LOAN_OUT;
+    var loc = LOCATIONS.indexOf(p.location) >= 0 ? p.location : 'Track Only';
+    var it = M.itemsById[str_(p.itemId)];
+    var itemName = it ? it.name : str_(p.itemName);
+    if (!itemName) fail_('Choose an item');
+    if (!it && loc !== 'Track Only') fail_('Items not in stock can only be tracked (Track Only)');
+    var qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Quantity must be more than 0');
+    var date = normDate_(p.date) || today_();
+    var id = newRecId_('Loans_Transfers', 'LN-' + stamp12_());
+    Store.append('Loans_Transfers', [[id, date, scope, dir, dept, str_(p.docNo), it ? it.itemId : '', itemName, qty, 0, 'Pending', str_(p.notes), '[]', p.user, loc, '']]);
+    if (loc !== 'Track Only') {
+      var type = dir === LOAN_IN ? 'Stock In' : 'Stock Out';
+      Store.append('Raw_data', [rawRow_({ date: date, id: newTxnId_(type), type: type, itemId: it.itemId, qty: qty, from: dir === LOAN_IN ? '' : loc, to: dir === LOAN_IN ? loc : '', tech: p.user, note: 'Loan [' + id + '] ' + dept })]);
+    }
+    return ok_('Saved');
+  });
+};
+API.returnLoan = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var i = recIdx_('Loans_Transfers', p.id);
+    var r = Store.rows('Loans_Transfers')[i];
+    var total = num_(r[8]), prev = num_(r[9]), qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Quantity must be more than 0');
+    if (qty > total - prev) fail_('Only ' + (total - prev) + ' left to return');
+    var date = normDate_(p.date) || today_();
+    var hist = parseJson_(r[12], []);
+    hist.push({ date: date, qty: qty, returnedBy: p.user, notes: str_(p.notes) });
+    var ret = prev + qty;
+    setCols_('Loans_Transfers', i, { 9: ret, 10: ret >= total ? 'Fully Returned' : 'Partial', 12: JSON.stringify(hist) });
+    var loc = str_(r[14]);
+    if (LOCATIONS.indexOf(loc) >= 0 && str_(r[6])) {
+      var inward = str_(r[3]) === LOAN_IN;
+      var type = inward ? 'Stock Out' : 'Stock In';
+      Store.append('Raw_data', [rawRow_({ date: date, id: newTxnId_(type), type: type, itemId: str_(r[6]), qty: qty, from: inward ? loc : '', to: inward ? '' : loc, tech: p.user, note: 'Loan return [' + p.id + '] ' + str_(r[4]) })]);
+    }
+    return ok_('Saved');
+  });
+};
+API.deleteLoan = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_swap', p.passcode);
+    var i = recIdx_('Loans_Transfers', p.id);
+    var r = Store.rows('Loans_Transfers')[i];
+    var open = num_(r[8]) - num_(r[9]);
+    var loc = str_(r[14]);
+    if (open > 0 && LOCATIONS.indexOf(loc) >= 0 && str_(r[6])) {
+      var inward = str_(r[3]) === LOAN_IN;
+      var type = inward ? 'Stock Out' : 'Stock In';
+      Store.append('Raw_data', [rawRow_({ id: newTxnId_(type), type: type, itemId: str_(r[6]), qty: open, from: inward ? loc : '', to: inward ? '' : loc, tech: str_(p.user), note: 'Loan deleted [' + p.id + ']' })]);
+    }
+    setCols_('Loans_Transfers', i, { 15: 'DELETED' });
+    return ok_('Deleted');
+  });
+};
+
+/* ---------------- Assets ---------------- */
+API.saveAsset = function (p) {
+  var photo = p.photo ? saveUpload_(p.photo, 'ASSET_' + stamp14_() + '.jpg') : null;
+  return withLock_(function () {
+    if (!str_(p.code)) fail_('Hospital asset code is required');
+    if (!str_(p.name)) fail_('Asset name is required');
+    if (!str_(p.room)) fail_('Room is required');
+    var status = ASSET_ACTIVE.concat(ASSET_ARCHIVE).indexOf(p.status) >= 0 ? p.status : 'Active';
+    if (p.id) {
+      var i = recIdx_('Assets', p.id);
+      var cols = { 1: str_(p.code), 2: str_(p.serial), 3: str_(p.name), 4: str_(p.category), 5: str_(p.room), 8: normDate_(p.acquired), 9: normDate_(p.warranty), 10: str_(p.notes), 13: today_() };
+      if (ASSET_ARCHIVE.indexOf(str_(Store.rows('Assets')[i][6])) < 0 && ASSET_ACTIVE.indexOf(status) >= 0) cols[6] = status;
+      if (photo) cols[7] = photo.url;
+      if (p.removePhoto) cols[7] = '';
+      setCols_('Assets', i, cols);
+      return ok_('Saved', { assetId: p.id });
+    }
+    var max = 0;
+    Store.rows('Assets').forEach(function (r) { var m = /^AST-(\d+)$/.exec(str_(r[0])); if (m) max = Math.max(max, +m[1]); });
+    var id = 'AST-' + ('000' + (max + 1)).slice(-Math.max(4, String(max + 1).length));
+    Store.append('Assets', [[id, str_(p.code), str_(p.serial), str_(p.name), str_(p.category) || ASSET_CATEGORIES[0], str_(p.room), ASSET_ACTIVE.indexOf(status) >= 0 ? status : 'Active', photo ? photo.url : '', normDate_(p.acquired), normDate_(p.warranty), str_(p.notes), '[]', '', today_(), '']]);
+    return ok_('Saved', { assetId: id });
+  });
+};
+API.addMaint = function (p) {
+  var file = p.file ? saveUpload_(p.file, 'MAINT_' + stamp14_() + (/pdf/.test(String(p.file).slice(0, 40)) ? '.pdf' : '.jpg')) : null;
+  return withLock_(function () {
+    if (!normDate_(p.date)) fail_('Date is required');
+    if (!str_(p.type)) fail_('Type is required');
+    var i = recIdx_('Assets', p.assetId);
+    var r = Store.rows('Assets')[i];
+    var hist = parseJson_(r[11], []);
+    hist.unshift({
+      logId: newRecId_('Assets', 'MNT-' + stamp12_()), date: normDate_(p.date), type: str_(p.type), provider: str_(p.provider),
+      result: str_(p.result), nextDueDate: normDate_(p.nextDue), notes: str_(p.notes), recordedBy: str_(p.user), attachment: file
+    });
+    var cols = { 11: JSON.stringify(hist), 13: today_() };
+    if (ASSET_ACTIVE.indexOf(p.newStatus) >= 0 && ASSET_ARCHIVE.indexOf(str_(r[6])) < 0) cols[6] = p.newStatus;
+    setCols_('Assets', i, cols);
+    return ok_('Saved');
+  });
+};
+API.deleteMaint = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_assets', p.passcode);
+    var i = recIdx_('Assets', p.assetId);
+    var hist = parseJson_(Store.rows('Assets')[i][11], []).filter(function (m) { return m.logId !== p.logId; });
+    setCols_('Assets', i, { 11: JSON.stringify(hist), 13: today_() });
+    return ok_('Deleted');
+  });
+};
+API.markDamaged = function (p) {
+  checkPasscode_('delete_assets', p.passcode);
+  var photo = p.photo ? saveUpload_(p.photo, 'DAMAGE_' + stamp14_() + '.jpg') : null;
+  return withLock_(function () {
+    if (!normDate_(p.damageDate)) fail_('Damage date is required');
+    if (!str_(p.cause)) fail_('Cause is required');
+    requireUser_(p);
+    var target = p.targetStatus === 'Condemned' ? 'Condemned' : 'Damaged';
+    var i = recIdx_('Assets', p.assetId);
+    var info = { damageDate: normDate_(p.damageDate), cause: str_(p.cause), memoNo: str_(p.memoNo), photoUrl: photo ? photo.url : '', recordedBy: p.user, targetStatus: target };
+    setCols_('Assets', i, { 6: target, 12: JSON.stringify(info), 13: today_() });
+    return ok_('Saved');
+  });
+};
+API.restoreAsset = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_assets', p.passcode);
+    setCols_('Assets', recIdx_('Assets', p.assetId), { 6: 'Active', 12: '', 13: today_() });
+    return ok_('Saved');
+  });
+};
+API.deleteAsset = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_assets', p.passcode);
+    setCols_('Assets', recIdx_('Assets', p.assetId), { 14: 'DELETED' });
+    return ok_('Deleted');
+  });
+};
+
+/* ---------------- Procurement ---------------- */
+var PROC_SHEETS = {
+  ebidding: { sheet: 'EBidding', status: 2, del: 9, prefix: 'EB' },
+  contract: { sheet: 'Contracts', status: 11, del: 13, prefix: 'CT' },
+  po: { sheet: 'Contract_PO', status: 5, del: 7, prefix: 'PO' },
+  sp: { sheet: 'Specific_Purchase', status: 9, del: 11, prefix: 'SP' },
+  receiving: { sheet: 'Receiving', status: 11, del: 13, prefix: 'RC' }
+};
+function procId_(kind) { var d = PROC_SHEETS[kind]; return newRecId_(d.sheet, d.prefix + '-' + stamp14_()); }
+
+API.saveEBidding = function (p) {
+  return withLock_(function () {
+    var fy = str_(p.fy), name = str_(p.name), qty = num_(p.qty);
+    if (!/^\d{4}$/.test(fy)) fail_('Fiscal year is required');
+    if (!name) fail_('Device name is required');
+    if (!(qty > 0)) fail_('Plan quantity must be more than 0');
+    var status = ['Planned', 'In Progress', 'Cancelled'].indexOf(p.status) >= 0 ? p.status : 'Planned';
+    var row = [fy, status, str_(p.hoId), name, num_(p.price), qty, str_(p.company), str_(p.remarks)];
+    if (p.id) {
+      var X = currentExt_(), e = X.ebById[p.id];
+      if (!e) fail_('Record not found');
+      if (status === 'Cancelled' && e.contracts.length) fail_('Cancel its contracts first');
+      var i = recIdx_('EBidding', p.id);
+      setCols_('EBidding', i, { 1: row[0], 2: row[1], 3: row[2], 4: row[3], 5: row[4], 6: row[5], 7: row[6], 8: row[7] });
+      return ok_('Saved');
+    }
+    Store.append('EBidding', [[procId_('ebidding')].concat(row).concat([''])]);
+    return ok_('Saved');
+  });
+};
+API.saveContract = function (p) {
+  return withLock_(function () {
+    var X = currentExt_();
+    var e = X.ebById[str_(p.ebId)];
+    if (!e || e.status === 'Cancelled') fail_('Choose an active E-Bidding plan');
+    if (!str_(p.no)) fail_('Contract number is required');
+    var start = normDate_(p.start), end = normDate_(p.end);
+    if (!start || !end) fail_('Start and end dates are required');
+    if (end < start) fail_('End date must be on or after the start date');
+    var qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Contract quantity must be more than 0');
+    var price = str_(p.price) === '' ? e.price : num_(p.price);
+    var company = str_(p.company) || e.company;
+    if (p.id) {
+      var c = X.ctById[p.id];
+      if (!c) fail_('Record not found');
+      setCols_('Contracts', recIdx_('Contracts', p.id), { 1: e.id, 2: e.fy, 3: str_(p.no), 4: start, 5: end, 6: e.hoId, 7: e.name, 8: price, 9: company, 10: qty, 12: str_(p.remarks) });
+      return ok_('Saved');
+    }
+    Store.append('Contracts', [[procId_('contract'), e.id, e.fy, str_(p.no), start, end, e.hoId, e.name, price, company, qty, '', str_(p.remarks), '']]);
+    return ok_('Saved');
+  });
+};
+API.savePO = function (p) {
+  return withLock_(function () {
+    var X = currentExt_();
+    var c = X.ctById[str_(p.ctId)];
+    if (!c) fail_('Choose a contract');
+    var qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Order quantity must be more than 0');
+    var date = normDate_(p.date) || today_();
+    var price = str_(p.price) === '' ? c.price : num_(p.price);
+    if (p.id) {
+      var po = X.poById[p.id];
+      if (!po) fail_('Record not found');
+      if (po.status === 'Completed') fail_('This PO was already received');
+      setCols_('Contract_PO', recIdx_('Contract_PO', p.id), { 1: c.id, 2: date, 3: price, 4: qty, 6: str_(p.remarks) });
+      return ok_('Saved');
+    }
+    if (c.status !== 'In Progress') fail_('This contract is ' + c.status.toLowerCase());
+    Store.append('Contract_PO', [[procId_('po'), c.id, date, price, qty, '', str_(p.remarks), '']]);
+    return ok_('Saved');
+  });
+};
+API.saveSP = function (p) {
+  return withLock_(function () {
+    var name = str_(p.name), qty = num_(p.qty);
+    if (!name) fail_('Device name is required');
+    if (!(qty > 0)) fail_('Order quantity must be more than 0');
+    var date = normDate_(p.date) || today_();
+    var fy = String(fiscalYearBE_(date));
+    var row = { 1: date, 2: fy, 3: str_(p.hoId), 4: name, 5: num_(p.price), 6: str_(p.company), 7: num_(p.plan), 8: qty, 10: str_(p.remarks) };
+    if (p.id) {
+      var s = currentExt_().spById[p.id];
+      if (!s) fail_('Record not found');
+      if (s.status === 'Completed') fail_('This order was already received');
+      setCols_('Specific_Purchase', recIdx_('Specific_Purchase', p.id), row);
+      return ok_('Saved');
+    }
+    Store.append('Specific_Purchase', [[procId_('sp'), date, fy, row[3], name, row[5], row[6], row[7], qty, '', row[10], '']]);
+    return ok_('Saved');
+  });
+};
+API.saveReceiving = function (p) {
+  return withLock_(function () {
+    var X = currentExt_();
+    var type = p.srcType === 'Specific Purchase' ? 'Specific Purchase' : 'Contract PO';
+    var src = type === 'Contract PO' ? X.poById[str_(p.srcId)] : X.spById[str_(p.srcId)];
+    if (!src) fail_('Choose an order');
+    if (src.cancelled) fail_('This order is cancelled');
+    var other = X.rcs.filter(function (c) { return !c.cancelled && c.srcType === type && c.srcId === src.id && c.id !== p.id; })[0];
+    if (other) fail_('This order already has a receipt (' + other.id + ')');
+    var qty = num_(p.qty);
+    if (!(qty > 0)) fail_('Quantity must be more than 0');
+    var date = normDate_(p.date) || today_();
+    var price = str_(p.price) === '' ? src.price : num_(p.price);
+    var company = str_(p.company) || src.company;
+    if (p.id) {
+      var rc = X.rcById[p.id];
+      if (!rc) fail_('Record not found');
+      if (rc.status === 'Completed') fail_('Completed receipts are locked');
+      setCols_('Receiving', recIdx_('Receiving', p.id), { 1: type, 2: src.id, 3: date, 4: src.hoId, 5: src.name, 6: price, 7: qty, 8: company, 12: str_(p.remarks) });
+      return ok_('Saved', { receivingId: p.id });
+    }
+    var id = procId_('receiving');
+    Store.append('Receiving', [[id, type, src.id, date, src.hoId, src.name, price, qty, company, '[]', '', '', str_(p.remarks), '']]);
+    return ok_('Saved', { receivingId: id });
+  });
+};
+API.completeReceiving = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var X = currentExt_(), M = currentModel_();
+    var rc = X.rcById[str_(p.id)];
+    if (!rc) fail_('Record not found');
+    if (rc.status !== 'Awaiting Delivery') fail_('This receipt is ' + rc.status.toLowerCase());
+    var alloc = (p.alloc || []).filter(function (a) { return str_(a.itemId) && num_(a.quantity) > 0; });
+    if (!alloc.length) fail_('Allocate the quantity to at least one stock item');
+    var sum = 0;
+    alloc.forEach(function (a) { if (!M.itemsById[str_(a.itemId)]) fail_('Unknown item: ' + a.itemId); sum += num_(a.quantity); });
+    if (Math.abs(sum - rc.qty) > 1e-6) fail_('Allocated ' + sum + ' but the document says ' + rc.qty);
+    var id = newTxnId_('Stock In');
+    var date = normDate_(p.date) || rc.date || today_();
+    Store.append('Raw_data', alloc.map(function (a) {
+      return rawRow_({ date: date, id: id, type: 'Stock In', itemId: str_(a.itemId), qty: num_(a.quantity), to: 'Main', tech: p.user, note: 'Receiving: ' + rc.id + (rc.remarks ? ' — ' + rc.remarks : '') });
+    }));
+    setCols_('Receiving', rc.row, { 9: JSON.stringify(alloc.map(function (a) { return { itemId: str_(a.itemId), quantity: num_(a.quantity) }; })), 10: id });
+    return ok_('Received into stock');
+  });
+};
+API.cancelProc = function (p) {
+  return withLock_(function () {
+    var d = PROC_SHEETS[p.kind];
+    if (!d) fail_('Unknown record type');
+    var X = currentExt_();
+    var rec = { ebidding: X.ebById, contract: X.ctById, po: X.poById, sp: X.spById, receiving: X.rcById }[p.kind][str_(p.id)];
+    if (!rec) fail_('Record not found');
+    if (p.kind === 'ebidding' && rec.contracts.length) fail_('Cancel its contracts first');
+    if (p.kind === 'contract' && rec.pos.length) fail_('Cancel its PO lots first');
+    if ((p.kind === 'po' || p.kind === 'sp') && rec.status === 'Completed') fail_('Received orders cannot be cancelled');
+    if (p.kind === 'receiving' && rec.status === 'Completed') fail_('Completed receipts are locked');
+    setCols_(d.sheet, rec.row, (function () { var o = {}; o[d.status] = 'Cancelled'; return o; })());
+    return ok_('Cancelled');
+  });
+};
+API.deleteProc = function (p) {
+  return withLock_(function () {
+    checkPasscode_('delete_procurement', p.passcode);
+    var d = PROC_SHEETS[p.kind];
+    if (!d) fail_('Unknown record type');
+    var X = currentExt_();
+    var rec = { ebidding: X.ebById, contract: X.ctById, po: X.poById, sp: X.spById, receiving: X.rcById }[p.kind][str_(p.id)];
+    if (!rec) fail_('Record not found');
+    if (p.kind === 'ebidding' && rec.allContracts.length) fail_('Delete its contracts first');
+    if (p.kind === 'contract' && rec.allPos.length) fail_('Delete its PO lots first');
+    if ((p.kind === 'po' || p.kind === 'sp') && rec.receipt) fail_('Delete or cancel its receipt first');
+    if (p.kind === 'receiving' && rec.status === 'Completed') fail_('Completed receipts are locked');
+    setCols_(d.sheet, rec.row, (function () { var o = {}; o[d.del] = 'DELETED'; return o; })());
+    return ok_('Deleted');
+  });
+};
+
+/* Optional: run from the editor to keep the web app warm (every 5 min) */
+function keepWarm() { return 'ok'; }
+function installKeepWarmTrigger() {
+  var has = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'keepWarm'; });
+  if (!has) ScriptApp.newTrigger('keepWarm').timeBased().everyMinutes(5).create();
+}
+
+/* Make shared functions visible to the browser */
+if (typeof window !== 'undefined') {
+  window.INR = {
+    SCHEMA: SCHEMA, API: API, DEFAULT_LISTS: DEFAULT_LISTS, PASSCODE_SCOPES: PASSCODE_SCOPES,
+    buildModel: buildModel_, buildExt: buildExt_, buildCases: buildCases_, parseContrast: parseContrast_,
+    computeStock: computeStock_, isContrast: isContrast_, today: today_, fiscalYearBE: fiscalYearBE_,
+    memoryStore: memoryStore_, setStore: function (s) { Store = s; }, version: INR_VERSION,
+    run: function (action, payload) {
+      var fn = API[action];
+      if (!fn || action.charAt(0) === '_') return { success: false, error: 'Unknown action: ' + action };
+      try { var r = fn(payload || {}) || {}; r.success = true; return r; }
+      catch (e) { return { success: false, error: String(e && e.message || e) }; }
+    }
+  };
+}
+
+
 /* =====================================================================
  * INR Stock v2 — front end (Thai UI)
  * Live mode: talks to the Apps Script web app.
@@ -2930,7 +4708,7 @@
    * Boot
    * ===================================================================== */
   function boot() {
-    if (!window.INR || !INR.buildModel) { showFatal('โหลดไฟล์ Code.js ไม่ได้ ต้องวาง Code.js ไว้โฟลเดอร์เดียวกับ index.html'); return; }
+    if (!window.INR || !INR.buildModel) { showFatal('โหลดไฟล์ app.js ไม่ครบ ให้อัปโหลด app.js ล่าสุดอีกครั้ง'); return; }
     $('#logo').innerHTML = ic('box');
     $('#sync').innerHTML = ic('refresh', 'sm');
     $('#btn-refresh').innerHTML = ic('refresh');
