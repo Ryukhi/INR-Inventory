@@ -1,4 +1,4 @@
-/* INR Stock v2 2.2.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 3.0.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '2.2.1';
+var INR_VERSION = '3.0.0';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -1800,7 +1800,254 @@ if (typeof window !== 'undefined') {
   var DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwJk1u6frvQ5OcXI01TdsJtceO_DeuDySLv2PMdJZ6ki8VMNb_9Vb85n76k8_2vl6kSyw/exec';
 
   function apiUrl() { var u = LS.get(KEY_API, ''); if (u === 'demo') return ''; u = u || DEFAULT_API_URL; return u ? u.replace(/\/dev$/, '/exec') : ''; }
-  function isLive() { return !!apiUrl(); }
+  function isLive() { return sbOn() || !!apiUrl(); }
+
+  /* =====================================================================
+   * Supabase backend
+   * All business rules run in the browser (the same Code.js as before) on a local copy of the data.
+   * Changed rows are then written to Supabase (one table: inr_rows). Other devices pick up changes
+   * by asking "what changed since ...", every few seconds and before every save.
+   * ===================================================================== */
+  // Put the project URL and anon key here so every device connects without typing them
+  var DEFAULT_SB_URL = '';
+  var DEFAULT_SB_KEY = '';
+  var KEY_SB = 'inr2_sb', KEY_SB_SESSION = 'inr2_sb_session', KEY_SB_CACHE = 'inr2_sb_cache', KEY_SB_OUTBOX = 'inr2_sb_outbox';
+  function sbCfg() {
+    try { var c = JSON.parse(LS.get(KEY_SB, '') || 'null'); if (c && c.url && c.key) return c; } catch (e) { }
+    return DEFAULT_SB_URL && DEFAULT_SB_KEY ? { url: DEFAULT_SB_URL, key: DEFAULT_SB_KEY } : null;
+  }
+  function sbOn() { return LS.get(KEY_API, '') !== 'demo' && !!sbCfg(); }
+  var SB = { db: null, last: '', keys: {}, session: null, outbox: [], pushing: null, polling: null };
+  function sbSession() { if (!SB.session) { try { SB.session = JSON.parse(LS.get(KEY_SB_SESSION, '') || 'null'); } catch (e) { SB.session = null; } } return SB.session; }
+  function sbSaveSession(s) {
+    SB.session = s ? { access_token: s.access_token, refresh_token: s.refresh_token, expires_at: s.expires_at || (Math.floor(Date.now() / 1000) + (s.expires_in || 3600)), email: (s.user && s.user.email) || (SB.session && SB.session.email) || '' } : null;
+    if (SB.session) LS.set(KEY_SB_SESSION, JSON.stringify(SB.session)); else LS.del(KEY_SB_SESSION);
+  }
+  function sbAuth(grant, body) {
+    var c = sbCfg();
+    return fetch(c.url.replace(/\/$/, '') + '/auth/v1/token?grant_type=' + grant, { method: 'POST', headers: { apikey: c.key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error_description || j.msg || j.message || ('HTTP ' + r.status)); return j; }); });
+  }
+  function sbLogin(email, pw) { return sbAuth('password', { email: email, password: pw }).then(function (j) { sbSaveSession(j); return j; }); }
+  function sbLogout() { sbSaveSession(null); LS.del(KEY_SB_CACHE); location.reload(); }
+  var refreshing = null;
+  function sbToken(force) {
+    var s = sbSession();
+    if (!s) return Promise.reject(new Error('LOGIN'));
+    if (!force && s.expires_at - 60 > Date.now() / 1000) return Promise.resolve(s.access_token);
+    if (!refreshing) refreshing = sbAuth('refresh_token', { refresh_token: s.refresh_token }).then(function (j) { sbSaveSession(j); refreshing = null; return j.access_token; }, function (e) { refreshing = null; sbSaveSession(null); throw new Error('LOGIN'); });
+    return refreshing;
+  }
+  function sbFetch(path, opts, retried) {
+    var c = sbCfg();
+    return sbToken().then(function (tok) {
+      opts = opts || {};
+      var h = { apikey: c.key, Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' };
+      for (var k in (opts.headers || {})) h[k] = opts.headers[k];
+      return fetch(c.url.replace(/\/$/, '') + '/rest/v1/' + path, { method: opts.method || 'GET', headers: h, body: opts.body });
+    }).then(function (r) {
+      if (r.status === 401 && !retried) return sbToken(true).then(function () { return sbFetch(path, opts, true); });
+      if (!r.ok) return r.text().then(function (t) { var m = t; try { m = JSON.parse(t).message || t; } catch (e) { } throw new Error('Supabase: ' + m); });
+      return r.status === 204 || (opts.method && opts.method !== 'GET') ? null : r.json();
+    });
+  }
+
+  /* ----- local copy ----- */
+  function sbLoadCache() {
+    if (SB.db) return true;
+    try {
+      var c = JSON.parse(LS.get(KEY_SB_CACHE, '') || 'null');
+      if (c && c.url === sbCfg().url && c.db) { SB.db = c.db; SB.last = c.last || ''; }
+    } catch (e) { }
+    try { SB.outbox = JSON.parse(LS.get(KEY_SB_OUTBOX, '') || '[]'); } catch (e) { SB.outbox = []; }
+    return !!SB.db;
+  }
+  var cacheTimer = null;
+  function sbSaveCache() {
+    clearTimeout(cacheTimer);
+    cacheTimer = setTimeout(function () { try { LS.set(KEY_SB_CACHE, JSON.stringify({ url: sbCfg().url, db: SB.db, last: SB.last })); } catch (e) { LS.del(KEY_SB_CACHE); } }, 300);
+  }
+  function sbTables() {
+    var by = {};
+    Object.keys(INR.SCHEMA).forEach(function (n) { by[n] = []; });
+    Object.keys(SB.db || {}).forEach(function (id) { var r = SB.db[id]; if (!r.deleted) (by[r.tbl] = by[r.tbl] || []).push([r.pos, id, r.data]); });
+    var t = {}; SB.keys = {};
+    Object.keys(by).forEach(function (n) {
+      by[n].sort(function (a, b) { return a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0); });
+      t[n] = by[n].map(function (x) { return x[2]; });
+      SB.keys[n] = by[n].map(function (x) { return x[1]; });
+    });
+    return t;
+  }
+  function sbMerge(rows) {
+    var changed = false, mine = {};
+    SB.outbox.forEach(function (o) { mine[o.id] = 1; }); // not yet on the server: keep the local version
+    rows.forEach(function (r) {
+      if (r.updated_at > SB.last) SB.last = r.updated_at;
+      if (mine[r.id]) return;
+      var cur = SB.db[r.id];
+      if (cur && cur.deleted === r.deleted && cur.pos === r.pos && JSON.stringify(cur.data) === JSON.stringify(r.data)) return;
+      if (r.deleted && !cur) return;
+      SB.db[r.id] = { tbl: r.tbl, pos: r.pos, data: r.data, deleted: r.deleted };
+      changed = true;
+    });
+    return changed;
+  }
+  // Fetch rows changed since the last pull (all rows the first time)
+  function sbPull() {
+    if (!SB.db) SB.db = {};
+    var first = !SB.last, since = '';
+    if (!first) { var d = new Date(new Date(SB.last).getTime() - 15000); since = '&updated_at=gt.' + encodeURIComponent(d.toISOString()); }
+    var all = [], page = 0, size = 1000;
+    var step = function () {
+      return sbFetch('inr_rows?select=id,tbl,pos,data,deleted,updated_at' + (first ? '&deleted=eq.false' : since) + '&order=updated_at.asc,id.asc&limit=' + size + '&offset=' + (page * size)).then(function (rows) {
+        all = all.concat(rows);
+        if (rows.length === size) { page++; return step(); }
+        var ch = sbMerge(all);
+        if (first && !SB.last) SB.last = new Date(0).toISOString();
+        if (ch || first) sbSaveCache();
+        return ch || first;
+      });
+    };
+    return step();
+  }
+
+  /* ----- run an action on a copy, then write the changed rows ----- */
+  function newRowId() { return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+  function syncStore(tables, keys, meta) {
+    var pad = function (n, r) { var w = INR.SCHEMA[n] ? INR.SCHEMA[n].length : r.length, o = []; for (var i = 0; i < w; i++) o.push(r[i] === undefined || r[i] === null ? '' : r[i]); return o; };
+    var t = function (n) { if (!tables[n]) tables[n] = []; if (!keys[n]) keys[n] = []; return tables[n]; };
+    var seq = 0;
+    return {
+      rows: t,
+      append: function (n, rows) { t(n); rows.forEach(function (r) { var id = newRowId(); tables[n].push(pad(n, r)); keys[n].push(id); meta.pos[id] = Date.now() + (seq++) / 1000; }); meta.touched[n] = 1; },
+      update: function (n, i, row) { t(n)[i] = pad(n, row); meta.touched[n] = 1; },
+      remove: function (n, i) { t(n).splice(i, 1); keys[n].splice(i, 1); meta.touched[n] = 1; },
+      replaceAll: function (n, rows) { tables[n] = rows.map(function (r) { return pad(n, r); }); keys[n] = rows.map(function (r, i) { var id = newRowId() + i; meta.pos[id] = i; return id; }); meta.touched[n] = 1; }
+    };
+  }
+  function sbApplyLocal(action, payload) {
+    var tables = JSON.parse(JSON.stringify(sbTables())), keys = JSON.parse(JSON.stringify(SB.keys));
+    var meta = { touched: {}, pos: {} };
+    INR.setStore(syncStore(tables, keys, meta));
+    var r = INR.run(action, JSON.parse(JSON.stringify(payload || {})));
+    if (!r.success) return r;
+    var ops = [];
+    Object.keys(meta.touched).forEach(function (n) {
+      var seen = {};
+      (keys[n] || []).forEach(function (id, i) {
+        seen[id] = 1;
+        var cur = SB.db[id], data = tables[n][i];
+        if (!cur || cur.deleted) ops.push({ id: id, tbl: n, pos: meta.pos[id] !== undefined ? meta.pos[id] : Date.now(), data: data, deleted: false });
+        else if (JSON.stringify(cur.data) !== JSON.stringify(data)) ops.push({ id: id, tbl: n, pos: cur.pos, data: data, deleted: false });
+      });
+      Object.keys(SB.db).forEach(function (id) { var cur = SB.db[id]; if (cur.tbl === n && !cur.deleted && !seen[id]) ops.push({ id: id, tbl: n, pos: cur.pos, data: cur.data, deleted: true }); });
+    });
+    ops.forEach(function (o) { SB.db[o.id] = { tbl: o.tbl, pos: o.pos, data: o.data, deleted: o.deleted }; });
+    if (ops.length) { sbSaveCache(); sbQueue(ops); }
+    r.tables = sbTables();
+    return r;
+  }
+  function sbQueue(ops) {
+    SB.outbox = SB.outbox.concat(ops);
+    try { LS.set(KEY_SB_OUTBOX, JSON.stringify(SB.outbox)); } catch (e) { }
+    sbFlush();
+  }
+  var flushFails = 0;
+  function sbFlush() {
+    if (SB.pushing || !SB.outbox.length) return SB.pushing || Promise.resolve();
+    $('#sync').classList.add('on', 'saving');
+    var batch = SB.outbox.slice(0, 500);
+    SB.pushing = sbFetch('inr_rows?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(batch) })
+      .then(function () {
+        flushFails = 0;
+        SB.outbox = SB.outbox.slice(batch.length);
+        try { LS.set(KEY_SB_OUTBOX, JSON.stringify(SB.outbox)); } catch (e) { }
+        SB.pushing = null;
+        if (SB.outbox.length) return sbFlush();
+        $('#sync').classList.remove('on', 'saving');
+      }, function (e) {
+        SB.pushing = null;
+        flushFails++;
+        if (flushFails === 1) toast('ยังบันทึกขึ้นเซิร์ฟเวอร์ไม่ได้ จะลองใหม่อัตโนมัติ (' + e.message + ')', 'err');
+        setTimeout(sbFlush, Math.min(30000, 3000 * flushFails));
+        if (e.message === 'LOGIN') renderLogin();
+      });
+    return SB.pushing;
+  }
+  function sbApi(action, payload) {
+    if (!sbSession()) return Promise.resolve({ success: false, needLogin: true, error: 'กรุณาเข้าสู่ระบบ' });
+    sbLoadCache();
+    if (action === 'getData') {
+      return sbPull().then(function () {
+        var t = sbTables();
+        if (!t.Settings.length && !t.Others.length) { var s = sbApplyLocal('setup', {}); if (!s.success) throw new Error(s.error); t = s.tables; }
+        sbFlush();
+        return { success: true, tables: t, version: INR.version };
+      }).catch(function (e) { return e.message === 'LOGIN' ? { success: false, needLogin: true, error: 'กรุณาเข้าสู่ระบบ' } : { success: false, error: e.message }; });
+    }
+    // Get the latest from other devices first (quick), then apply. Works offline from the local copy.
+    var pre = Promise.race([sbPull().catch(function () { }), new Promise(function (res) { setTimeout(res, 1200); })]);
+    return pre.then(function () {
+      try { return sbApplyLocal(action, payload); } catch (e) { return { success: false, error: String(e && e.message || e) }; }
+    });
+  }
+  function sbStartPolling() {
+    if (SB.polling) return;
+    var tick = function () {
+      if (document.hidden || !sbSession() || !S.M) return;
+      sbPull().then(function (ch) { if (ch && !SB.outbox.length) setTables(sbTables(), true, true); }).catch(function () { });
+    };
+    SB.polling = setInterval(tick, 5000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+    window.addEventListener('online', function () { sbFlush(); tick(); });
+  }
+
+  /* ----- login screen ----- */
+  function renderLogin(msg, email) {
+    $('#loading').classList.add('hidden');
+    S.M = null;
+    $('#view').innerHTML = '<div class="login card">' + cardH('เข้าสู่ระบบ', 'users') +
+      '<div class="form-grid"><label class="f full"><span>อีเมล</span><input id="lg-email" type="email" autocomplete="username" value="' + esc(email || (sbSession() || {}).email || LS.get('inr2_last_email', '')) + '"></label>' +
+      '<label class="f full"><span>รหัสผ่าน</span><input id="lg-pw" type="password" autocomplete="current-password"></label></div>' +
+      (msg ? '<p class="neg small">' + esc(msg) + '</p>' : '') +
+      '<button class="btn primary block mt" id="lg-go">' + ic('check', 'sm') + 'เข้าสู่ระบบ</button>' +
+      '<button class="btn block" id="lg-demo" style="margin-top:8px">ใช้ข้อมูลตัวอย่าง</button></div>';
+    var go = function () {
+      var e = $('#lg-email').value.trim(), p = $('#lg-pw').value;
+      if (!e || !p) return;
+      $('#lg-go').disabled = true;
+      sbLogin(e, p).then(function () { LS.set('inr2_last_email', e); $('#loading').classList.remove('hidden'); loadData(); }, function (err) { renderLogin(/invalid/i.test(err.message) ? 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' : err.message, e); });
+    };
+    $('#lg-go').onclick = go;
+    $('#lg-pw').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
+    $('#lg-demo').onclick = function () { LS.set(KEY_API, 'demo'); location.reload(); };
+  }
+
+  /* ----- one-time import from the Google Sheet (Apps Script web app) ----- */
+  function sbImportFromSheet() {
+    var url = DEFAULT_API_URL;
+    return confirmBox('นำเข้าข้อมูลทั้งหมดจาก Google Sheet มาแทนข้อมูลใน Supabase?\n(รหัสผ่านต่างๆ ยังคงเดิม)', 'นำเข้า', true).then(function (ok) {
+      if (!ok) return;
+      toast('กำลังดึงข้อมูลจาก Google Sheet…');
+      return fetch(url, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'getData', payload: {} }) })
+        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          if (!r.success || !r.tables) throw new Error(r.error || 'อ่านข้อมูลจาก Google Sheet ไม่ได้');
+          var ops = [], n = 0;
+          Object.keys(SB.db).forEach(function (id) { var c = SB.db[id]; if (!c.deleted && c.tbl !== 'Settings' && r.tables[c.tbl]) ops.push({ id: id, tbl: c.tbl, pos: c.pos, data: c.data, deleted: true }); });
+          Object.keys(r.tables).forEach(function (tbl) {
+            if (tbl === 'Settings' || !INR.SCHEMA[tbl]) return;
+            r.tables[tbl].forEach(function (row, i) { ops.push({ id: 'g' + tbl.slice(0, 3) + '_' + i + '_' + Date.now().toString(36), tbl: tbl, pos: i, data: row, deleted: false }); n++; });
+          });
+          ops.forEach(function (o) { SB.db[o.id] = { tbl: o.tbl, pos: o.pos, data: o.data, deleted: o.deleted }; });
+          sbSaveCache(); sbQueue(ops);
+          setTables(sbTables());
+          return sbFlush().then(function () { toast('นำเข้า ' + n0(n) + ' แถวแล้ว', 'ok'); });
+        })
+        .catch(function (e) { toast('นำเข้าไม่สำเร็จ: ' + e.message, 'err'); });
+    });
+  }
 
   /* ---------------- State ---------------- */
   var S = {
@@ -2010,6 +2257,7 @@ if (typeof window !== 'undefined') {
   var busy = 0;
   function setSync(on) { $('#sync').classList.toggle('on', on); }
   function api(action, payload) {
+    if (sbOn()) return sbApi(action, payload);
     busy++; setSync(true);
     var done = function (r) { busy--; if (!busy) setSync(false); return r; };
     if (!isLive()) {
@@ -2091,7 +2339,7 @@ if (typeof window !== 'undefined') {
     return r;
   }
   function act(action, payload, okMsg) {
-    if (isLive() && S.tables && INSTANT[action] && !(action === 'saveCase' && payload.editOf)) {
+    if (isLive() && !sbOn() && S.tables && INSTANT[action] && !(action === 'saveCase' && payload.editOf)) {
       var t0 = Date.now(), local;
       try { local = runLocal(action, payload); } catch (e) { local = null; }
       if (local && !local.success) { toast(trMsg(local.error), 'err'); return Promise.resolve(false); }
@@ -2149,6 +2397,8 @@ if (typeof window !== 'undefined') {
   function loadData() {
     return api('getData', {}).then(function (r) {
       $('#loading').classList.add('hidden');
+      if (r.needLogin) { renderLogin(); return false; }
+      if (sbOn() && r.success) { sbStartPolling(); setTables(r.tables); return true; }
       if (!r.success) { toast(trMsg(r.error), 'err'); if (!S.tables) renderConnectError(trMsg(r.error)); return false; }
       if (!r.tables || !r.tables.Inventory) { renderConnectError('เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง ให้วาง Code.js ล่าสุดใน Apps Script แล้ว Deploy เป็น New version'); return false; }
       S.serverVersion = r.version || '';
@@ -2178,7 +2428,7 @@ if (typeof window !== 'undefined') {
     var p = PAGES[S.page];
     $('#page-icon').innerHTML = ic(p.i);
     $('#page-title').textContent = p.t;
-    $('#side-foot').innerHTML = '<span class="dot ' + (isLive() ? '' : 'demo') + '"></span>' + (isLive() ? 'เชื่อมต่อ Google Sheet' : 'ข้อมูลตัวอย่าง');
+    $('#side-foot').innerHTML = '<span class="dot ' + (isLive() ? '' : 'demo') + '"></span>' + (sbOn() ? 'ออนไลน์ (Supabase)' : isLive() ? 'เชื่อมต่อ Google Sheet' : 'ข้อมูลตัวอย่าง');
   }
   function toggleMore() { $('#more-sheet').classList.toggle('open'); }
   function closeMore() { $('#more-sheet').classList.remove('open'); }
@@ -3420,10 +3670,26 @@ if (typeof window !== 'undefined') {
   }
 
   function setConnection(v) {
-    v.innerHTML = '<div class="card">' + cardH('เชื่อมต่อ Google Sheet', 'link', '<span class="tag ' + (isLive() ? 'g' : 'amber') + '">' + (isLive() ? 'เชื่อมต่อแล้ว' : 'ข้อมูลตัวอย่าง') + '</span>') +
+    var c = sbCfg() || { url: '', key: '' }, ses = sbSession();
+    var sbCard = '<div class="card" style="margin-bottom:16px">' + cardH('ฐานข้อมูลออนไลน์ (Supabase)', 'link', '<span class="tag ' + (sbOn() && ses ? 'g' : 'amber') + '">' + (sbOn() && ses ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ') + '</span>') +
+      '<div class="form-grid"><label class="f full"><span>Project URL</span><input id="sb-url" value="' + esc(c.url) + '" placeholder="https://xxxx.supabase.co"></label>' +
+      '<label class="f full"><span>anon public key</span><input id="sb-key" value="' + esc(c.key) + '" placeholder="eyJ…"></label></div>' +
+      '<div class="row mt"><button class="btn primary" id="sb-save">' + ic('link', 'sm') + 'บันทึก</button>' +
+      (sbOn() && ses ? '<button class="btn" id="sb-import">' + ic('download', 'sm') + 'นำเข้าจาก Google Sheet</button><span class="spacer"></span><span class="small muted">' + esc(ses.email) + '</span><button class="btn" id="sb-out">ออกจากระบบ</button>' : '') + '</div>' +
+      (SB.outbox.length ? '<div class="small neg mt">รอส่งขึ้นเซิร์ฟเวอร์ ' + SB.outbox.length + ' แถว</div>' : '') + '</div>';
+    v.innerHTML = sbCard + '<div class="card">' + cardH(sbOn() ? 'Google Sheet เดิม (ใช้นำเข้าข้อมูล)' : 'เชื่อมต่อ Google Sheet', 'link', sbOn() ? '' : '<span class="tag ' + (isLive() ? 'g' : 'amber') + '">' + (isLive() ? 'เชื่อมต่อแล้ว' : 'ข้อมูลตัวอย่าง') + '</span>') +
       '<label class="f"><span>Web app URL (/exec)</span><input id="cn-url" value="' + esc(LS.get(KEY_API, '') === 'demo' ? DEFAULT_API_URL : (LS.get(KEY_API, '') || DEFAULT_API_URL)) + '" placeholder="https://script.google.com/macros/s/…/exec"></label>' +
       '<div class="row mt"><button class="btn primary" id="cn-save">' + ic('link', 'sm') + 'เชื่อมต่อ</button><button class="btn" id="cn-test">ทดสอบ</button><span class="spacer"></span>' + (isLive() ? '<button class="btn" id="cn-demo">ใช้ข้อมูลตัวอย่าง</button>' : '<button class="btn danger" id="cn-reset">' + ic('refresh', 'sm') + 'รีเซ็ตข้อมูลตัวอย่าง</button>') + '</div>' +
       '<div class="small muted mt">v' + INR.version + ' · ' + S.M.items.length + ' รายการ · ' + S.cases.length + ' เคส</div></div>';
+    $('#sb-save').onclick = function () {
+      var u = $('#sb-url').value.trim().replace(/\/$/, ''), k = $('#sb-key').value.trim();
+      if (u && !/^https:\/\/[a-z0-9-]+\.supabase\.(co|in)$/.test(u)) { toast('URL ไม่ถูกต้อง', 'err'); return; }
+      if (u && k) LS.set(KEY_SB, JSON.stringify({ url: u, key: k })); else LS.del(KEY_SB);
+      if (LS.get(KEY_API, '') === 'demo') LS.del(KEY_API);
+      LS.del(KEY_SB_CACHE); location.reload();
+    };
+    if ($('#sb-import')) $('#sb-import').onclick = sbImportFromSheet;
+    if ($('#sb-out')) $('#sb-out').onclick = function () { confirmBox('ออกจากระบบ?').then(function (y) { if (y) sbLogout(); }); };
     $('#cn-save').onclick = function () {
       var u = $('#cn-url').value.trim();
       if (u && !/^https:\/\/script\.google(usercontent)?\.com\//.test(u)) { toast('URL ไม่ถูกต้อง', 'err'); return; }
@@ -4717,6 +4983,10 @@ if (typeof window !== 'undefined') {
     window.addEventListener('beforeunload', function (e) { if (S.cart.length) { e.preventDefault(); e.returnValue = ''; } });
     renderShell();
     if (!isLive()) { demoInit(); return loadData(); }
+    if (sbOn()) {
+      if (sbSession() && sbLoadCache() && Object.keys(SB.db).length) { $('#loading').classList.add('hidden'); setTables(sbTables(), true); }
+      return loadData();
+    }
     try {
       var c = JSON.parse(LS.get(KEY_CACHE, ''));
       if (c && c.url === apiUrl() && c.t) { $('#loading').classList.add('hidden'); setTables(c.t); }
