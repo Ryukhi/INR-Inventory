@@ -1,4 +1,4 @@
-/* INR Stock v2 4.0.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.3.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.0.1';
+var INR_VERSION = '4.3.0';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -2658,19 +2658,23 @@ if (typeof window !== 'undefined') {
     var p = PAGES[S.page];
     $('#page-icon').innerHTML = ic(p.i);
     $('#page-title').textContent = p.t;
+    document.title = 'INR Inventory · ' + p.t;
     $('#live').innerHTML = '<span class="dot ' + (isLive() ? '' : 'demo') + '" title="' + (isLive() ? 'ออนไลน์' : 'ข้อมูลตัวอย่าง') + '"></span>';
+    $('#live').style.cursor = isLive() ? '' : 'pointer';
+    $('#live').onclick = isLive() ? null : function () { confirmBox('กำลังใช้ข้อมูลตัวอย่าง\nกลับไปใช้ข้อมูลจริง?', 'ใช้ข้อมูลจริง').then(function (ok) { if (ok) { LS.del(KEY_API); location.reload(); } }); };
   }
   function toggleMore() { $('#more-sheet').classList.toggle('open'); }
   function closeMore() { $('#more-sheet').classList.remove('open'); }
 
   function go(page, sub) {
-    if (page === 'plan' || page === 'orders') { sub = page === 'plan' ? (S.sub.plan || 'ebidding') : (S.sub.orders || 'po'); page = 'proc'; }
+    if (page === 'plan' || page === 'orders') { sub = sub || (page === 'plan' ? (S.sub.plan || 'ebidding') : (S.sub.orders || 'po')); page = 'proc'; }
     var a = ALIAS[page];
     if (a) { page = a[0]; sub = a[1] || sub; }
     S.page = page;
     if (sub) S.sub[page] = sub;
     window.scrollTo(0, 0);
     render();
+    animateView();
   }
 
   function render() {
@@ -2702,7 +2706,8 @@ if (typeof window !== 'undefined') {
     if (main) return list.map(function (s) { return '<button data-sub="' + s[0] + '" class="' + (S.sub[key] === s[0] ? 'active' : '') + '">' + (s[2] ? ic(s[2], 'sm') : '') + '<span>' + s[1] + '</span></button>'; }).join('');
     return '<div class="tabs' + (main ? ' gtabs' : '') + '">' + list.map(function (s) { return '<button data-sub="' + s[0] + '" class="' + (S.sub[key] === s[0] ? 'active' : '') + '">' + (s[2] ? ic(s[2], 'sm') : '') + s[1] + '</button>'; }).join('') + '</div>';
   }
-  function bindTabs(root, key, cb) { $$('[data-sub]', root).forEach(function (b) { b.onclick = function () { S.sub[key] = b.dataset.sub; cb ? cb() : render(); }; }); }
+  function bindTabs(root, key, cb) { $$('[data-sub]', root).forEach(function (b) { b.onclick = function () { S.sub[key] = b.dataset.sub; cb ? cb() : render(); animateView(); }; }); }
+  function animateView() { var v = $('#view'); if (!v) return; v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
 
   function renderConnectError(err) {
     $('#view').innerHTML = '<div class="card">' + cardH('โหลดข้อมูลไม่ได้', 'alert') + '<p class="neg">' + esc(err) + '</p><div class="row"><button class="btn" id="ce-retry">' + ic('refresh', 'sm') + 'ลองใหม่</button><button class="btn" id="ce-demo">ใช้ข้อมูลตัวอย่าง</button></div></div>';
@@ -2711,13 +2716,14 @@ if (typeof window !== 'undefined') {
   }
 
   /* ---------------- Charts ---------------- */
-  var SHADES = ['#047857', '#059669', '#10b981', '#34d399', '#6ee7b7', '#a7f3d0', '#9ca3af', '#cbd5d1'];
+  // Statistics palette: distinct hues that read on light and dark backgrounds
+  var SHADES = ['#10b981', '#3b82f6', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#ef4444', '#84cc16', '#6366f1', '#f97316', '#14b8a6', '#94a3b8'];
   function barsHtml(pairs, max, fmt) {
     if (!pairs.length) return emptyHtml('ไม่มีข้อมูล', 'chart');
     max = max || Math.max.apply(null, pairs.map(function (p) { return p[1]; })) || 1;
     fmt = fmt || n0;
-    return '<div class="bars">' + pairs.map(function (p) {
-      return '<div class="bar-r"><span class="lab" title="' + esc(p[0]) + '">' + esc(p[0]) + '</span><span class="track"><span class="fill" style="width:' + (p[1] / max * 100) + '%"></span></span><span class="val">' + fmt(p[1]) + '</span></div>';
+    return '<div class="bars">' + pairs.map(function (p, i) {
+      return '<div class="bar-r"><span class="lab" title="' + esc(p[0]) + '">' + esc(p[0]) + '</span><span class="track"><span class="fill" style="width:' + (p[1] / max * 100) + '%;background:' + SHADES[i % SHADES.length] + ';animation-delay:' + (i * 40) + 'ms"></span></span><span class="val">' + fmt(p[1]) + '</span></div>';
     }).join('') + '</div>';
   }
   function donutHtml(pairs) {
@@ -2734,8 +2740,8 @@ if (typeof window !== 'undefined') {
   }
   function colsHtml(pairs) {
     var max = Math.max.apply(null, pairs.map(function (p) { return p[1]; }).concat([1]));
-    return '<div class="cols">' + pairs.map(function (p) {
-      return '<div class="col" title="' + esc(p[0]) + ': ' + p[1] + '"><span class="n">' + (p[1] || '') + '</span><span class="b" style="height:' + (p[1] / max * 125) + 'px"></span><span class="x">' + esc(p[0]) + '</span></div>';
+    return '<div class="cols">' + pairs.map(function (p, i) {
+      return '<div class="col" title="' + esc(p[0]) + ': ' + p[1] + '"><span class="n">' + (p[1] || '') + '</span><span class="b" style="height:' + (p[1] / max * 125) + 'px;animation-delay:' + (i * 50) + 'ms' + (p[1] === max && max > 0 ? ';background:' + SHADES[1] : '') + '"></span><span class="x">' + esc(p[0]) + '</span></div>';
     }).join('') + '</div>';
   }
   function countBy(arr, fn) { var o = {}; arr.forEach(function (x) { var ks = fn(x); (Array.isArray(ks) ? ks : [ks]).forEach(function (k) { if (k) o[k] = (o[k] || 0) + 1; }); }); return o; }
@@ -3223,7 +3229,7 @@ if (typeof window !== 'undefined') {
       var rows = stockRows().filter(function (r) { return !r.free && (!cat || r.category === cat) && (!q || (r.name + ' ' + (r.hoId || '')).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
       $('#ho-body').innerHTML = rows.map(function (r) {
         var id = r.isGroup ? r.g.groupId : r.itemId;
-        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total) + '<td class="num hm">' + n0(r.ho) + '</td><td class="num"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted hm">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
+        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num hm">' + n0(r.ho) + '</td><td class="num" data-l="HO ใหม่ (เดิม ' + n0(r.ho) + ')"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted hm">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
       }).join('') || '<tr><td colspan="5">' + emptyHtml('ไม่พบรายการ', 'search') + '</td></tr>';
       $$('.ho-in').forEach(function (i) { i.oninput = function () { S.hoVals[i.dataset.id] = i.value; }; });
     };
@@ -5356,9 +5362,11 @@ if (typeof window !== 'undefined') {
 
   /* ----- Light / dark theme (saved per device) ----- */
   function setTheme(t) {
-    document.documentElement.setAttribute('data-theme', t);
+    var h = document.documentElement;
+    h.classList.add('theme-anim'); setTimeout(function () { h.classList.remove('theme-anim'); }, 350);
+    h.setAttribute('data-theme', t);
     LS.set('inr2_theme', t);
-    var m = $('#theme-color'); if (m) m.content = t === 'dark' ? '#0b1210' : '#f3f6f5';
+    var m = $('#theme-color'); if (m) m.content = t === 'dark' ? '#000000' : '#f4f4f5';
   }
   (function () {
     var b = $('#btn-theme'); if (!b) return;
