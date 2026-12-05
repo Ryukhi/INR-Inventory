@@ -623,3 +623,6 @@ body { transition: background-color .2s; }
 .ml-in { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--g); }
 .ml-in input { width: 72px; height: 32px; padding: 4px 8px; text-align: right; }
 @media (max-width: 768px) { .cart-line .top { flex-wrap: wrap; } .cart-line .top .grow { flex-basis: 100%; } .cart-line .top .ml-in { margin-left: auto; } }
+/* Page centred in the space next to the menu (wide screens) */
+.content { margin-left: auto; margin-right: auto; }
+.top-row, .subtabs { width: 100%; max-width: 1360px; margin-left: auto; margin-right: auto; }
