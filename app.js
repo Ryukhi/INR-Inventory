@@ -1,4 +1,4 @@
-/* INR Stock v2 4.0.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.0.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.0.0';
+var INR_VERSION = '4.0.1';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
