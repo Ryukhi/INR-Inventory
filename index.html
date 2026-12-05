@@ -3,25 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>INR Stock</title>
-  <meta name="theme-color" content="#0b1210" id="theme-color">
-  <script>(function () { var t = 'dark'; try { t = localStorage.getItem('inr2_theme') || 'dark'; } catch (e) { } document.documentElement.setAttribute('data-theme', t); document.getElementById('theme-color').content = t === 'dark' ? '#0b1210' : '#f3f6f5'; })();</script>
+  <title>INR Inventory</title>
+  <meta name="theme-color" content="#000000" id="theme-color">
+  <script>(function () { var t = 'light'; try { t = localStorage.getItem('inr2_theme') || 'light'; } catch (e) { } document.documentElement.setAttribute('data-theme', t); document.getElementById('theme-color').content = t === 'dark' ? '#000000' : '#f4f4f5'; })();</script>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="INR Stock">
+  <meta name="apple-mobile-web-app-title" content="INR Inventory">
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23059669'/%3E%3Cpath d='M32 12 14 21v20l18 10 18-10V21zm0 6 12 6-12 6-12-6z' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=4.0.1">
+  <link rel="stylesheet" href="styles.css?v=4.3.0">
 </head>
 <body>
   <div class="loading" id="loading"><div class="spinner"></div></div>
 
   <div class="app">
     <aside class="sidebar">
-      <div class="brand" title="INR Stock"><span class="logo" id="logo"></span></div>
+      <div class="brand" title="INR Inventory"><span class="logo" id="logo"></span></div>
       <nav class="nav" id="nav"></nav>
       <div class="side-foot" id="side-foot"></div>
     </aside>
@@ -30,7 +30,7 @@
       <header class="topbar">
         <div class="top-row">
           <span class="t-ic" id="page-icon"></span>
-          <div class="top-ttl"><small>INR Stock</small><h1 id="page-title"></h1></div>
+          <div class="top-ttl"><div class="site-name">INR Inventory</div><h1 id="page-title"></h1></div>
           <span class="spacer"></span>
           <span class="sync" id="sync"></span>
           <span class="live" id="live"></span>
@@ -46,6 +46,6 @@
   <div class="more-sheet" id="more-sheet"><div class="sheet"><nav class="nav" id="more-nav"></nav></div></div>
   <nav class="bnav" id="bnav"></nav>
   <div class="toasts" id="toasts"></div>
-  <script src="app.js?v=4.0.1"></script>
+  <script src="app.js?v=4.3.0"></script>
 </body>
 </html>
