@@ -1,6 +1,6 @@
 {
-  "name": "INR Stock — Interventional Neuroradiology",
-  "short_name": "INR Stock",
+  "name": "INR Inventory — Interventional Neuroradiology",
+  "short_name": "INR Inventory",
   "description": "INR inventory, procedure use, reports and settings",
   "start_url": "./index.html",
   "scope": "./",

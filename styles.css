@@ -182,6 +182,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-size: 13px; }
 .picker .pi:hover { background: var(--hover); }
 .picker .pi .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .picker .pi .add { color: var(--g); }
+.picker .pi-cat { position: sticky; top: 0; z-index: 1; background: var(--g-50); color: var(--g-600); font-weight: 600; padding: 6px 12px; border-bottom: 1px solid var(--line-2); }
 .cart { position: sticky; top: 76px; }
 .cart-line { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
 .cart-line .top { display: flex; gap: 8px; align-items: center; min-width: 0; }
@@ -280,7 +281,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-size: 13px; }
   .tbl-wrap { max-height: none; overflow: visible; border: 0; }
 }
 
-.stock-cat td { background: var(--g-50); color: var(--g-600); font-weight: 600; font-size: 12px; padding-top: 6px; padding-bottom: 6px; }
+.stock-cat td { background: var(--g-50); color: var(--g-600); font-weight: 600; font-size: inherit; padding-top: 6px; padding-bottom: 6px; }
 .flt-chip { display: inline-flex; align-items: center; gap: 4px; }
 .loc-in { width: 76px; text-align: right; }
 .pos { color: var(--g-600); font-weight: 600; }
@@ -588,18 +589,6 @@ body { transition: background-color .2s; }
 #subtabs .tabs button, #subtabs .tabs button.active { flex: 0 0 auto; background: none; border-radius: 8px 8px 0 0; padding: 9px 12px 10px; }
 #subtabs .tabs button.active { color: var(--g-ink); box-shadow: inset 0 -2px 0 var(--g); }
 #subtabs .tabs button:not(.active) { box-shadow: none; }
-/* Phone count list: item name on its own line, the three stores side by side under it */
-@media (max-width: 768px) {
-  #ad-table thead { display: none; }
-  #ad-table, #ad-table tbody { display: block; width: 100% !important; }
-  #ad-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
-  #ad-table td { border: 0; padding: 0; max-width: none; width: auto; }
-  #ad-table td.name { grid-column: 1 / -1; white-space: normal; font-weight: 500; }
-  #ad-table td.num { text-align: left; }
-  #ad-table td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); }
-  #ad-table td .loc-in { width: 100%; }
-  #ad-table td[colspan] { grid-column: 1 / -1; }
-}
 @media (max-width: 768px) {
   .d-cols { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; }
   .d-cols .d-list { display: contents; }
@@ -607,7 +596,6 @@ body { transition: background-color .2s; }
 /* Case cart: contrast amount (ml) sits in front of the quantity */
 .ml-in { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--g); }
 .ml-in input { width: 72px; height: 32px; padding: 4px 8px; text-align: right; }
-@media (max-width: 768px) { .cart-line .top { flex-wrap: wrap; } .cart-line .top .grow { flex-basis: 100%; } .cart-line .top .ml-in { margin-left: auto; } }
 /* Page centred in the space next to the menu (wide screens) */
 .content { margin-left: auto; margin-right: auto; }
 .top-row, .subtabs { width: 100%; max-width: 1360px; margin-left: auto; margin-right: auto; }
@@ -616,14 +604,6 @@ body { transition: background-color .2s; }
   .tbl th, .tbl td { padding: 8px 7px; }
   .tbl td { max-width: 34vw; }
   .tbl td.name { max-width: 42vw; }
-  #ho-table thead { display: none; }
-  #ho-table, #ho-table tbody { display: block; width: 100% !important; }
-  #ho-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); align-items: end; }
-  #ho-table td { border: 0; padding: 0; max-width: none; width: auto; text-align: left; }
-  #ho-table td.name { grid-column: 1 / -1; white-space: normal; font-weight: 500; }
-  #ho-table td[data-l]::before { content: attr(data-l); display: block; font-size: 11px; color: var(--muted); font-weight: 400; }
-  #ho-table td .loc-in { width: 100%; }
-  #ho-table td[colspan] { grid-column: 1 / -1; }
 }
 .tbl th:last-child .col-rz { right: 0; }
 @media (max-width: 768px) { .tbl td { max-width: 30vw; } .tbl td.name { max-width: 40vw; } .tbl .tag { padding: 1px 6px; } }
@@ -695,3 +675,113 @@ html.theme-anim, html.theme-anim * { transition: background-color .3s, border-co
 .toolbar.staff-row > select.staff-in { flex: 0 0 auto; width: 150px; max-width: 40%; }
 .toolbar.staff-row > select.staff-in:invalid { color: var(--muted); }
 @media (max-width: 768px) { .toolbar.staff-row > select.staff-in { width: 36%; } }
+
+/* v4.3.3 phone fit pass */
+@media (max-width: 768px) {
+  /* category chips: one row that scrolls sideways instead of 5-6 wrapped rows */
+  .cat-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-left: -16px; margin-right: -16px; padding: 0 16px 2px; scroll-padding: 0 16px; }
+  .cat-chips::-webkit-scrollbar { display: none; }
+  .cat-chips .chip { flex: 0 0 auto; white-space: nowrap; }
+  .card .cat-chips { margin-left: 0; margin-right: 0; padding: 0 0 2px; }
+  /* filter rows: date pairs share one row, selects fill the space beside icon buttons */
+  .toolbar:not(.one-row):not(.staff-row) > select { flex: 1 1 auto; }
+}
+
+/* =====================================================================
+   v4.4.0 Ryu's phone review (desktop gets the same where it applies)
+   ===================================================================== */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* iPhone date boxes: same height as every other field */
+input[type=date], input[type=month], input[type=time] { -webkit-appearance: none; appearance: none; height: 36px; line-height: 20px; min-width: 0; }
+input[type=date]::-webkit-date-and-time-value, input[type=month]::-webkit-date-and-time-value, input[type=time]::-webkit-date-and-time-value { text-align: left; min-height: 20px; margin: 0; }
+input[type=date]::-webkit-calendar-picker-indicator { margin-left: 2px; }
+/* Date filter with From / To hint */
+.dfbox { position: relative; display: inline-flex; width: 150px; flex: 0 1 150px; min-width: 0; }
+.dfbox input { width: 100%; }
+.dfbox .ph { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; display: none; }
+.dfbox.noval .ph { display: block; }
+.dfbox.noval input::-webkit-datetime-edit { color: transparent; }
+.dfbox.noval input:focus::-webkit-datetime-edit { color: inherit; }
+.dfbox.noval input:focus + .ph { display: none; }
+/* Filter toolbar: search (+ select) row, then dates + icons row */
+.toolbar.flt { gap: 8px 12px; }
+.toolbar.flt .frow, .toolbar.flt .drow { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.toolbar.flt .frow { flex: 1 1 420px; }
+.toolbar.flt .frow .search { flex: 1 1 0; max-width: none; }
+.toolbar.flt .frow > select { flex: 0 1 auto; max-width: 45%; }
+.toolbar.flt .drow { flex: 1 1 auto; }
+.toolbar.flt .drow .spacer { flex: 1; }
+@media (max-width: 768px) {
+  .toolbar.flt .frow, .toolbar.flt .drow { flex-basis: 100%; }
+  .toolbar.flt .drow .dfbox { flex: 1 1 0; width: auto; }
+  .toolbar.flt .drow .spacer { flex: 0 0 0; }
+}
+/* Green + icon button */
+.icon-btn.add { background: var(--g); color: #fff; border-color: var(--g); }
+.icon-btn.add:hover { background: var(--g-600); color: #fff; }
+/* Home: two KPI tiles side by side everywhere */
+.grid.kpis2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Case form: two fields per row, equal heights, notes twice as tall */
+.form-grid > label.f.half { flex: 1 1 calc(50% - 8px); max-width: calc(50% - 8px); }
+.form-grid > label.f.half > input, .form-grid > label.f.half > select { width: 100%; }
+.msel-btn { height: 36px; min-height: 36px; overflow: hidden; }
+.msel-btn .msel-v { display: flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; flex: 1; min-width: 0; }
+.msel-btn .mchip { white-space: nowrap; }
+textarea.ta2 { height: 72px; min-height: 72px; resize: vertical; }
+/* Case picker: search 70%, category after it */
+.toolbar.pick-row .search { flex: 0 0 70%; max-width: 70%; }
+.toolbar.pick-row > select { flex: 1 1 0; max-width: none; width: auto; }
+/* Case cart: name | (ml) | qty | remove on one row; substitute picker under the name */
+.cart-line .top { flex-wrap: nowrap; align-items: flex-start; }
+.cart-line .top .ml-in, .cart-line .top .qty, .cart-line .top .icon-btn { margin-top: 0; }
+.cart-line .top .grow { padding-top: 6px; }
+.ml-in input { width: 46px; height: 32px; padding: 4px 6px; }
+.cart-line .pieces-sel { margin-top: 6px; }
+@media (max-width: 768px) { .qty button { width: 26px; } .qty input { width: 34px; } }
+/* Stock toolbar: search + category on row 1; buttons on row 2 (phone) */
+.toolbar.st-bar .st-row1 { display: flex; gap: 8px; flex: 1 1 520px; min-width: 0; }
+.toolbar.st-bar .st-row1 .search { flex: 1 1 0; max-width: none; }
+.toolbar.st-bar .st-row1 .msel { flex: 0 1 220px; min-width: 0; position: relative; }
+@media (max-width: 768px) { .toolbar.st-bar .st-row1 { flex-basis: 100%; } .toolbar.st-bar .st-row1 .msel { flex-basis: 42%; } }
+.msel.compact .msel-v { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.msel.compact .msel-pop { min-width: 240px; right: 0; left: auto; }
+/* Item detail: stores on row 1, total + HO on row 2 */
+.d-kpis.k3 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.d-kpis.k3 > div { grid-column: span 2; }
+.d-kpis.k3 > div:nth-child(n+4) { grid-column: span 3; }
+.btn.free-tg { border-color: var(--line); color: var(--muted); background: var(--card); }
+.btn.free-tg.on { border-color: var(--g); color: var(--g-600); background: var(--g-50); font-weight: 600; }
+/* Stock move form: ผู้บันทึก | วันที่, and item | qty | remove rows (7.5 : 2.5 : 1) */
+.mf-form > label.f:not(.full) { flex: 1 1 calc(50% - 8px); max-width: calc(50% - 8px); }
+.mf-form > label.f:not(.full) > select, .mf-form > label.f:not(.full) > input { width: 100%; }
+.mf-head, .mf-line { display: grid; grid-template-columns: minmax(0, 7.5fr) minmax(0, 2.5fr) minmax(36px, 1fr); gap: 8px; align-items: start; }
+.mf-head { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.mf-line { padding: 0; border: 0; margin-bottom: 8px; }
+.mf-line .grow { min-width: 0; }
+.mf-line .mf-q { width: 100%; text-align: right; }
+.mf-line .icon-btn { margin-top: 0; justify-self: end; }
+@media (max-width: 768px) { .mf-line { flex-wrap: nowrap; } .mf-line .grow { flex-basis: auto; } .mf-line .icon-btn { margin-top: 0; } }
+/* Count + HO: real tables on the phone too, small entry boxes */
+#ad-table .loc-in, #ho-table .loc-in { width: 58px; height: 32px; padding: 4px 6px; }
+#ad-table td.num .small { font-size: 11px; }
+@media (max-width: 768px) {
+  #ad-table th, #ad-table td, #ho-table th, #ho-table td { padding: 6px 4px; font-size: 12px; }
+  #ad-table th:first-child, #ad-table td:first-child, #ho-table th:first-child, #ho-table td:first-child { padding-left: 8px; }
+  #ad-table td.name, #ho-table td.name { white-space: normal; max-width: none; min-width: 84px; font-size: 13px; }
+  #ad-table .loc-in, #ho-table .loc-in { width: 46px; }
+  #ad-table td.num .small { font-size: 10px; }
+  #ad-table th, #ho-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+  #ho-table td.fit.small { font-size: 11px; }
+}
+/* Procurement: ปีงบ (narrow) in front of search */
+.toolbar.fy-bar .frow { display: flex; gap: 8px; flex: 1 1 420px; min-width: 0; }
+.toolbar.fy-bar .frow .search { flex: 1 1 0; max-width: none; }
+.toolbar.fy-bar .fy-sel { flex: 0 0 auto; width: 104px; }
+@media (max-width: 768px) { .toolbar.fy-bar .frow { flex-basis: 100%; } }
+/* Assets: search + scan on row 1; room, type, refresh, CSV, + on row 2 */
+.toolbar.as-bar .frow, .toolbar.as-bar .drow { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.toolbar.as-bar .frow { flex: 1 1 360px; }
+.toolbar.as-bar .frow .search { flex: 1 1 0; max-width: none; }
+.toolbar.as-bar .drow { flex: 1 1 auto; }
+.toolbar.as-bar .drow > select { flex: 1 1 0; min-width: 0; max-width: 180px; }
+@media (max-width: 768px) { .toolbar.as-bar .frow, .toolbar.as-bar .drow { flex-basis: 100%; } .toolbar.as-bar .drow > select { max-width: none; } }

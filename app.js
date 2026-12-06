@@ -1,4 +1,4 @@
-/* INR Stock v2 4.3.2 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.4.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.3.2';
+var INR_VERSION = '4.4.0';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -2277,7 +2277,7 @@ if (typeof window !== 'undefined') {
     sub: { reports: 'overview', settings: 'lists' },
     tables: null, M: null, cases: [],
     f: {
-      stockQ: '', stockCat: '', stockFilter: '', stockSort: { k: 'category', d: 1 },
+      stockQ: '', stockCat: [], stockFilter: '', stockSort: { k: 'category', d: 1 },
       movQ: '', movType: '', movFrom: '', movTo: '', movLimit: 300,
       histQ: '', histFrom: '', histTo: '', histLimit: 200,
       repFrom: '', repTo: '', repQ: '', repView: 'month', repShift: '', repMonth: '',
@@ -2802,8 +2802,6 @@ if (typeof window !== 'undefined') {
     var M = S.M, t = today(), mk = monthKey(t), yk = t.slice(0, 4);
     var monthCases = S.cases.filter(function (c) { return monthKey(c.date) === mk; });
     var todayCases = S.cases.filter(function (c) { return c.date === t; });
-    var low = stockRows().filter(function (r) { return r.low; });
-    var neg = M.items.filter(function (i) { return i.main < 0 || i.retail < 0 || i.buffer < 0; });
     var contrast = M.items.filter(function (i) { return INR.isContrast(i.category); });
     var yearCases = S.cases.filter(function (c) { return c.date.slice(0, 4) === yk; });
     var disease = topWithOther(sortedPairs(countBy(yearCases, function (c) { return c.disease || 'ไม่ระบุ'; })), 7);
@@ -2812,25 +2810,15 @@ if (typeof window !== 'undefined') {
 
     var kpi = function (k, label, val, icon, alert) { return '<div class="card kpi' + (alert ? ' alert' : '') + '" data-k="' + k + '"><span class="k-ic">' + ic(icon, 'lg') + '</span><div><div class="v">' + n0(val) + '</div><div class="l">' + label + '</div></div></div>'; };
     v.innerHTML =
-      '<div class="grid g4">' +
+      '<div class="grid g2 kpis2">' +
       kpi('today', 'เคสวันนี้', todayCases.length, 'calendar') +
       kpi('month', 'เคสเดือนนี้', monthCases.length, 'pulse') +
-      kpi('low', 'ใกล้หมด', low.length, 'alert', low.length > 0) +
-      kpi('neg', 'ยอดติดลบ', neg.length, 'minus', neg.length > 0) +
-      '</div>' +
-      '<div class="quick mt">' +
-      '<button data-go="case">' + ic('casePlus') + '<span>บันทึกเคส</span></button>' +
-      '<button data-go="move">' + ic('swap') + '<span>รับ / จ่าย / โอน</span></button>' +
-      '<button data-go="count">' + ic('count') + '<span>INR Stock</span></button>' +
-      '<button data-go="stock">' + ic('box') + '<span>คลังเวชภัณฑ์</span></button>' +
       '</div>' +
       '<div class="grid g2 mt masonry">' +
       '<div class="card">' + cardH('ประกาศ', 'mega', '<button class="btn sm" id="ann-add">' + ic('plus', 'sm') + 'เพิ่ม</button>') + '<div id="ann-list">' + annHtml() + '</div></div>' +
-      '<div class="card">' + cardH('ใกล้หมด', 'alert', '<button class="btn sm" data-go="stock" data-flt="low">ดูทั้งหมด' + ic('right', 'sm') + '</button>') +
-      (low.length ? '<div class="list">' + low.slice(0, 8).map(function (r) { return '<div class="li" data-open="' + esc(r.key) + '" style="cursor:pointer"><span class="grow">' + esc(r.name) + '</span><span class="small muted nowrap">ขั้นต่ำ ' + n0(r.safety) + '</span><span class="tag ' + (r.total < 0 ? 'red' : 'amber') + '">' + n0(r.total) + '</span></div>'; }).join('') + '</div>' : emptyHtml('ไม่มีรายการใกล้หมด', 'check')) + '</div>' +
-      '<div class="card">' + cardH('ติดตาม', 'bell') + followHtml() + '</div>' +
       '<div class="card">' + cardH('สารทึบรังสี', 'drop') +
       (contrast.length ? '<div class="list">' + contrast.map(function (i) { return '<div class="li"><span class="grow">' + esc(i.name) + '</span><span class="small muted nowrap hm">INR ' + n0(i.main) + ' · ปลีก ' + n0(i.retail) + '</span><span class="tag ' + (i.total < 0 ? 'red' : i.low ? 'amber' : 'g') + '">' + n0(i.total) + '</span></div>'; }).join('') + '</div>' : emptyHtml('ไม่มีรายการ')) + '</div>' +
+      '<div class="card">' + cardH('ติดตาม', 'bell') + followHtml() + '</div>' +
       '<div class="card">' + cardH('การวินิจฉัย ปี ' + (+yk + 543), 'pulse') + donutHtml(disease) + '</div>' +
       '<div class="card">' + cardH('หัตถการเดือนนี้', 'chart') + barsHtml(procs) + '</div>' +
       '<div class="card">' + cardH('เคสตามเวร เดือนนี้', 'calendar') + barsHtml(shifts) + '</div>' +
@@ -2841,10 +2829,10 @@ if (typeof window !== 'undefined') {
         var w = k.dataset.k;
         if (w === 'today') { S.f.histFrom = t; S.f.histTo = t; go('history'); }
         else if (w === 'month') { S.f.histFrom = mk + '-01'; S.f.histTo = ''; go('history'); }
-        else { S.f.stockQ = ''; S.f.stockCat = ''; S.f.stockSort = { k: 'total', d: 1 }; go('stock'); }
+        else { S.f.stockQ = ''; S.f.stockCat = []; S.f.stockSort = { k: 'total', d: 1 }; go('stock'); }
       };
     });
-    $$('[data-go]', v).forEach(function (b) { b.onclick = function () { if (b.dataset.flt) { S.f.stockCat = ''; S.f.stockSort = { k: 'total', d: 1 }; } go(b.dataset.go); }; });
+    $$('[data-go]', v).forEach(function (b) { b.onclick = function () { if (b.dataset.flt) { S.f.stockCat = []; S.f.stockSort = { k: 'total', d: 1 }; } go(b.dataset.go); }; });
     $$('[data-open]', v).forEach(function (r) { r.onclick = function () { openStockRow(r.dataset.open); }; });
     $('#ann-add').onclick = function () { openAnnouncement(null); };
     $$('[data-follow]', v).forEach(function (r) {
@@ -2924,37 +2912,41 @@ if (typeof window !== 'undefined') {
 
   function pStock(v) {
     S.f.stockFilter = '';
-    v.innerHTML = '<div class="toolbar">' + searchBox('st-q', S.f.stockQ, 'ค้นหารายการ') +
+    v.innerHTML = '<div class="toolbar st-bar"><div class="st-row1">' + searchBox('st-q', S.f.stockQ, 'ค้นหารายการ') + msel('st-cat', S.M.lists.categories, S.f.stockCat).replace('class="msel"', 'class="msel compact"') + '</div>' +
       '<span style="position:relative"><button class="btn" id="st-cols">Filter</button></span>' +
       '<button class="btn" id="st-def">' + ic('refresh', 'sm') + 'ค่าเริ่มต้น</button>' +
       '<span class="spacer"></span>' +
       '<button class="icon-btn" id="st-csv" title="CSV">' + ic('download') + '</button><button class="icon-btn" id="st-print" title="พิมพ์">' + ic('print') + '</button>' +
-      '<button class="btn primary" id="st-add">' + ic('plus', 'sm') + 'เพิ่มรายการ</button>' +
-      '</div>' + catChips('st-cats', S.f.stockCat) +
+      '<button class="icon-btn add" id="st-add" title="เพิ่มรายการ">' + ic('plus') + '</button>' +
+      '</div>' +
       '<div class="tbl-wrap"><table class="tbl" id="st-table"></table></div><div class="small muted" style="margin-top:8px" id="st-count"></div>';
     $('#st-q').oninput = debounce(function (e) { S.f.stockQ = e.target.value; drawStock(); }, 200);
-    bindCatChips('st-cats', function () { return S.f.stockCat; }, function (c) { S.f.stockCat = c; drawStock(); });
-    $('#st-def').onclick = function () { LS.del(KEY_COLS); S.f.stockQ = ''; S.f.stockCat = ''; S.f.stockFilter = ''; S.f.stockSort = { k: 'category', d: 1 }; pStock(v); };
+    bindMsel(v, 'st-cat', function (x) { S.f.stockCat = x; drawStock(); }, 'ทุกหมวด');
+    $('#st-def').onclick = function () { LS.del(KEY_COLS); S.f.stockQ = ''; S.f.stockCat = []; S.f.stockFilter = ''; S.f.stockSort = { k: 'category', d: 1 }; pStock(v); };
     $('#st-add').onclick = function () { openItemForm(null); };
     $('#st-cols').onclick = function (e) { toggleCols(e.currentTarget.parentNode); };
     $('#st-csv').onclick = function () { var d = stockExport(); downloadCSV('INR_stock', [d.head].concat(d.rows)); };
-    $('#st-print').onclick = function () { var d = stockExport(); printHtml('คลังเวชภัณฑ์ INR' + (S.f.stockCat ? ' · ' + S.f.stockCat : ''), tableHtml(d.head, d.rows)); };
+    $('#st-print').onclick = function () { var d = stockExport(); printHtml('คลังเวชภัณฑ์ INR' + (S.f.stockCat.length ? ' · ' + S.f.stockCat.join(', ') : ''), tableHtml(d.head, d.rows)); };
     drawStock();
   }
 
   function filteredStock() {
-    var q = S.f.stockQ.toLowerCase(), cat = S.f.stockCat;
+    var q = S.f.stockQ.toLowerCase(), cat = S.f.stockCat || [];
     var match = function (r) { return !q || [r.name, r.hoId, r.company, r.itemId, r.notes].join(' ').toLowerCase().indexOf(q) >= 0; };
     var rows = stockRows().filter(function (r) {
-      if (cat && r.category !== cat) return false;
+      if (cat.length && cat.indexOf(r.category) < 0) return false;
       return match(r) || (r.isGroup && r.members.some(match));
     });
-    var s = S.f.stockSort;
+    var s = S.f.stockSort, cats = S.M.lists.categories;
+    // หมวด follows the order set in ตั้งค่า → รายการ (unknown ones last); names A→Z inside each หมวด
+    var catIdx = function (c) { var i = cats.indexOf(c); return i < 0 ? cats.length : i; };
+    var byName = function (a, b) { return String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); };
     rows.sort(function (a, b) {
       var x = a[s.k], y = b[s.k], r;
-      if (typeof x === 'number' || typeof y === 'number') r = ((x || 0) - (y || 0)) * s.d;
-      else r = String(x || '').localeCompare(String(y || ''), 'th') * s.d;
-      return r || a.name.localeCompare(b.name, 'th');
+      if (s.k === 'category') r = (catIdx(x) - catIdx(y)) * s.d || String(x || '').localeCompare(String(y || ''), 'th') * s.d;
+      else if (typeof x === 'number' || typeof y === 'number') r = ((x || 0) - (y || 0)) * s.d;
+      else r = String(x || '').localeCompare(String(y || ''), 'th', { numeric: true }) * s.d;
+      return r || byName(a, b);
     });
     return rows;
   }
@@ -3045,14 +3037,14 @@ if (typeof window !== 'undefined') {
     var dl = function (pairs) { return '<dl class="d-list">' + pairs.map(function (p) { return '<dt>' + p[0] + '</dt><dd>' + p[1] + '</dd>'; }).join('') + '</dl>'; };
     var m = openModal({
       title: esc(it.name), size: 'wide', noFocus: true,
-      body: '<div class="d-kpis">' + [['คลัง INR', it.main], ['คลังปลีก', it.retail], ['คลังสำรอง', it.buffer], ['รวม', it.total]].map(function (k) { return '<div><small>' + k[0] + '</small><b class="' + (k[1] < 0 ? 'neg' : '') + '">' + n0(k[1]) + '</b></div>'; }).join('') + '</div>' +
+      body: '<div class="d-kpis k3">' + [['คลัง INR', it.main], ['คลังปลีก', it.retail], ['คลังสำรอง', it.buffer], ['รวม', it.total], ['ยอด HO' + (g ? ' (กลุ่ม)' : ''), g ? g.ho : it.ho]].map(function (k) { return '<div><small>' + k[0] + '</small><b class="' + (k[1] < 0 ? 'neg' : '') + '">' + n0(k[1]) + '</b></div>'; }).join('') + '</div>' +
         '<div class="d-cols">' + dl([['HO Item ID', esc(it.hoId || '—')], ['หมวด', esc(it.category || '—')], ['บริษัท', esc(it.company || '—')], ['หมายเหตุ', esc(it.notes || '—')]]) +
-        dl([['กลุ่ม', g ? esc(g.name) : '—'], ['ราคาซื้อ / ขาย', money(it.buy) + ' / ' + money(it.sell)], ['ขั้นต่ำ', n0(it.safety)], ['ยอด HO', g ? n0(g.ho) + ' (กลุ่ม)' : n0(it.ho)]]) + '</div>' +
+        dl([['กลุ่ม', g ? esc(g.name) : '—'], ['ราคาซื้อ / ขาย', money(it.buy) + ' / ' + money(it.sell)], ['ขั้นต่ำ', n0(it.safety)]]) + '</div>' +
         '<div class="f-label" style="margin:18px 0 8px;font-weight:600">ความเคลื่อนไหวล่าสุด</div>' +
         '<div class="tbl-wrap" style="max-height:280px"><table class="tbl"><thead><tr><th class="fit">วันที่</th><th class="fit">ประเภท</th><th class="num">จำนวน</th><th class="hm">คลัง</th><th class="hm fit">ผู้บันทึก</th><th>หมายเหตุ</th></tr></thead><tbody>' +
         (moves.length ? moves.map(function (x) { return '<tr><td class="fit">' + esc(fmtDate(x.date)) + '</td><td class="fit">' + esc(typeName(x)) + '</td>' + numTd(x.qty) + '<td class="hm small">' + esc(x.from ? locName(x.from) : '') + (x.to ? ' → ' + esc(locName(x.to)) : '') + '</td><td class="hm fit">' + esc(x.tech) + '</td><td class="small">' + esc(x.hn ? 'HN ' + x.hn : x.note) + '</td></tr>'; }).join('') : '<tr><td colspan="6">' + emptyHtml('ยังไม่มีความเคลื่อนไหว') + '</td></tr>') +
         '</tbody></table></div>',
-      footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><button class="btn" data-free>' + (it.free ? 'ตั้งเป็นเสียเงิน' : 'ตั้งเป็นของฟรี') + '</button><span class="spacer"></span><button class="btn" data-move>' + ic('download', 'sm') + 'รับเข้า</button><button class="btn primary" data-edit>' + ic('edit', 'sm') + 'แก้ไข</button>',
+      footer: '<button class="icon-btn danger" data-del title="ลบ">' + ic('trash') + '</button><button class="btn free-tg' + (it.free ? ' on' : '') + '" data-free title="แตะเพื่อสลับ ฟรี / เสียเงิน">' + (it.free ? 'ฟรี' : 'เสียเงิน') + '</button><span class="spacer"></span><button class="icon-btn" data-move title="รับเข้า">' + ic('download') + '</button><button class="icon-btn add" data-edit title="แก้ไข">' + ic('edit') + '</button>',
       onMount: function (el, m) {
         $('[data-edit]', el).onclick = function () { m.close(); openItemForm(it); };
         $('[data-move]', el).onclick = function () { m.close(); moveForm('in', it.itemId); };
@@ -3124,7 +3116,7 @@ if (typeof window !== 'undefined') {
     var fromDef = 'Main', toDef = kind === 'move' ? 'Retail' : 'Main';
     var m = openModal({
       title: MOVE_KINDS[kind][0],
-      body: '<div class="form-grid">' + staffSelect('mf-user') + fld('mf-date', 'วันที่', today(), 'date', true) +
+      body: '<div class="form-grid mf-form">' + staffSelect('mf-user') + fld('mf-date', 'วันที่', today(), 'date', true) +
         (kind !== 'in' ? sel('mf-from', kind === 'move' ? 'จากคลัง' : 'คลัง', LOC_ALL.map(function (l) { return { v: l, l: locName(l) }; }), fromDef, true) : '') +
         (kind !== 'out' ? sel('mf-to', kind === 'move' ? 'ไปยังคลัง' : 'คลัง', LOC_ALL.map(function (l) { return { v: l, l: locName(l) }; }), toDef, true) : '') +
         '<div class="full" id="mf-lines"></div>' +
@@ -3139,15 +3131,15 @@ if (typeof window !== 'undefined') {
           return 'คงเหลือ ' + locName(k) + ' ' + n0(it[k.toLowerCase()]) + (kind === 'move' ? ' · ' + locName(L.to) + ' ' + n0(it[L.to.toLowerCase()]) : '');
         };
         var draw = function () {
-          $('#mf-lines', el).innerHTML = lines.map(function (l, i) {
-            return '<div class="mf-line"><div class="grow"><span class="f-label">รายการ' + (lines.length > 1 ? ' ' + (i + 1) : '') + ' <span class="neg">*</span></span>' + itemPick('mf-item-' + i, l.itemId) + '<div class="small muted" data-hint="' + i + '">' + stockHint(l.itemId) + '</div></div>' +
-              '<label class="f qty-f"><span>จำนวน</span><input type="number" min="1" data-q="' + i + '" value="' + esc(l.qty) + '"></label>' +
-              (lines.length > 1 ? '<button class="icon-btn danger" data-rm="' + i + '" title="ลบ">' + ic('x', 'sm') + '</button>' : '') + '</div>';
+          $('#mf-lines', el).innerHTML = '<div class="mf-head"><span>รายการ <span class="neg">*</span></span><span>จำนวน</span><span></span></div>' + lines.map(function (l, i) {
+            return '<div class="mf-line"><div class="grow">' + itemPick('mf-item-' + i, l.itemId) + '<div class="small muted" data-hint="' + i + '">' + stockHint(l.itemId) + '</div></div>' +
+              '<input type="number" class="mf-q" min="1" data-q="' + i + '" value="' + esc(l.qty) + '" aria-label="จำนวน">' +
+              '<button class="icon-btn danger" data-rm="' + i + '" title="ลบ">' + ic('x', 'sm') + '</button></div>';
           }).join('');
           bindPick($('#mf-lines', el));
           lines.forEach(function (l, i) { $('#mf-item-' + i, el).addEventListener('change', function (e) { l.itemId = e.target.value; $('[data-hint="' + i + '"]', el).textContent = stockHint(l.itemId); }); });
           $$('[data-q]', el).forEach(function (q) { q.oninput = function () { lines[+q.dataset.q].qty = q.value; }; });
-          $$('[data-rm]', el).forEach(function (b) { b.onclick = function () { lines.splice(+b.dataset.rm, 1); draw(); }; });
+          $$('[data-rm]', el).forEach(function (b) { b.onclick = function () { lines.splice(+b.dataset.rm, 1); if (!lines.length) lines.push({ itemId: '', qty: 1 }); draw(); }; });
         };
         ['mf-from', 'mf-to'].forEach(function (id) { var x = $('#' + id, el); if (x) x.addEventListener('change', function () { lines.forEach(function (l, i) { $('[data-hint="' + i + '"]', el).textContent = stockHint(l.itemId); }); }); });
         $('#mf-add', el).onclick = function () { lines.push({ itemId: '', qty: 1 }); draw(); };
@@ -3227,13 +3219,13 @@ if (typeof window !== 'undefined') {
     v.innerHTML = '<div class="card">' +
       '<div class="toolbar one-row staff-row">' + staffInline('ho-user') + searchBox('ho-q', '', 'ค้นหารายการ / HO ID') + '</div>' + catChips('ho-cats', '') +
       '<div class="form-grid"><label class="f full"><span>หมายเหตุ</span><input id="ho-note"></label></div>' +
-      '<div class="tbl-wrap mt" style="max-height:62vh"><table class="tbl" id="ho-table"><thead><tr><th class="name">รายการ / กลุ่ม</th><th class="num">ยอดรวม</th><th class="num hm">HO เดิม</th><th class="num">HO ใหม่</th><th class="fit hm">ตรวจล่าสุด</th></tr></thead><tbody id="ho-body"></tbody></table></div>' +
+      '<div class="tbl-wrap mt" style="max-height:62vh"><table class="tbl" id="ho-table"><thead><tr><th class="name">รายการ / กลุ่ม</th><th class="num">ยอดรวม</th><th class="num">HO เดิม</th><th class="num">HO ใหม่</th><th class="fit">ตรวจล่าสุด</th></tr></thead><tbody id="ho-body"></tbody></table></div>' +
       '<div class="row mt"><span class="spacer"></span><button class="btn primary" id="ho-save">' + ic('check', 'sm') + 'บันทึก</button></div></div>';
     var draw = function () {
       var rows = stockRows().filter(function (r) { return !r.free && (!cat || r.category === cat) && (!q || (r.name + ' ' + (r.hoId || '')).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
       $('#ho-body').innerHTML = rows.map(function (r) {
         var id = r.isGroup ? r.g.groupId : r.itemId;
-        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num hm">' + n0(r.ho) + '</td><td class="num" data-l="HO ใหม่ (เดิม ' + n0(r.ho) + ')"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted hm">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
+        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num">' + n0(r.ho) + '</td><td class="num"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
       }).join('') || '<tr><td colspan="5">' + emptyHtml('ไม่พบรายการ', 'search') + '</td></tr>';
       $$('.ho-in').forEach(function (i) { i.oninput = function () { S.hoVals[i.dataset.id] = i.value; }; });
     };
@@ -3253,10 +3245,10 @@ if (typeof window !== 'undefined') {
    * ความเคลื่อนไหว
    * ===================================================================== */
   function pMovements(v) {
-    v.innerHTML = '<div class="toolbar">' + searchBox('mv-q', S.f.movQ, 'ค้นหา รายการ / HN / ผู้บันทึก') +
-      '<select id="mv-type">' + options(Object.keys(TYPE).map(function (k) { return { v: k, l: TYPE[k] }; }), S.f.movType, 'ทุกประเภท') + '</select>' +
-      '<input type="date" id="mv-from" value="' + esc(S.f.movFrom) + '" title="ตั้งแต่"><input type="date" id="mv-to" value="' + esc(S.f.movTo) + '" title="ถึง">' +
-      '<span class="spacer"></span><button class="icon-btn" id="mv-csv" title="CSV">' + ic('download') + '</button></div>' +
+    v.innerHTML = '<div class="toolbar flt"><div class="frow">' + searchBox('mv-q', S.f.movQ, 'ค้นหา รายการ / HN / ผู้บันทึก') +
+      '<select id="mv-type">' + options(Object.keys(TYPE).map(function (k) { return { v: k, l: TYPE[k] }; }), S.f.movType, 'ทุกประเภท') + '</select></div>' +
+      '<div class="drow">' + dateBox('mv-from', S.f.movFrom, 'From') + dateBox('mv-to', S.f.movTo, 'To') +
+      '<span class="spacer"></span><button class="icon-btn" id="mv-reset" title="ล้างตัวกรอง">' + ic('refresh') + '</button><button class="icon-btn" id="mv-csv" title="CSV">' + ic('download') + '</button></div></div>' +
       '<div class="tbl-wrap"><table class="tbl" id="mv-table"></table></div><div class="row" style="margin-top:8px"><span class="small muted" id="mv-count"></span><button class="btn sm hidden" id="mv-more">แสดงเพิ่ม</button></div>';
     var filtered = function () {
       var q = S.f.movQ.toLowerCase();
@@ -3270,27 +3262,20 @@ if (typeof window !== 'undefined') {
     var tagCls = { 'Stock In': 'g', 'Stock Out': 'amber' };
     var draw = function () {
       var list = filtered(), shown = list.slice(0, S.f.movLimit);
-      $('#mv-table').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="fit">ประเภท</th><th class="name">รายการ</th><th class="num">จำนวน</th><th class="fit hm">จาก → ไป</th><th class="fit hm">ผู้บันทึก</th><th class="hm">หมายเหตุ</th><th class="fit"></th></tr></thead><tbody>' +
+      $('#mv-table').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="fit">ประเภท</th><th class="name">รายการ</th><th class="num">จำนวน</th><th class="fit hm">จาก → ไป</th><th class="fit hm">ผู้บันทึก</th><th class="hm">หมายเหตุ</th></tr></thead><tbody>' +
         (shown.map(function (x) {
           return '<tr><td class="fit hm">' + esc(fmtDate(x.date)) + '</td><td class="fit"><span class="tag ' + (tagCls[x.type] || '') + '">' + esc(typeName(x)) + '</span></td><td class="name">' + esc(itemName(x.itemId) || '—') + '<div class="small muted sm-only">' + esc(fmtDate(x.date)) + '</div></td>' + numTd(x.qty) +
-            '<td class="fit hm small">' + esc(x.from ? locName(x.from) : '') + (x.from && x.to ? ' → ' : '') + esc(x.to ? locName(x.to) : '') + '</td><td class="fit hm">' + esc(x.tech) + '</td><td class="hm small">' + esc(x.hn ? 'HN ' + x.hn : x.note) + '</td>' +
-            '<td class="fit"><button class="icon-btn danger" data-del="' + esc(x.id) + '" data-type="' + esc(x.type) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
-        }).join('') || '<tr><td colspan="8">' + emptyHtml('ไม่มีรายการ') + '</td></tr>') + '</tbody>';
+            '<td class="fit hm small">' + esc(x.from ? locName(x.from) : '') + (x.from && x.to ? ' → ' : '') + esc(x.to ? locName(x.to) : '') + '</td><td class="fit hm">' + esc(x.tech) + '</td><td class="hm small">' + esc(x.hn ? 'HN ' + x.hn : x.note) + '</td></tr>';
+        }).join('') || '<tr><td colspan="7">' + emptyHtml('ไม่มีรายการ') + '</td></tr>') + '</tbody>';
       $('#mv-count').textContent = shown.length + ' / ' + list.length + ' รายการ';
       $('#mv-more').classList.toggle('hidden', shown.length >= list.length);
-      $$('[data-del]', $('#mv-table')).forEach(function (b) {
-        b.onclick = function () {
-          var id = b.dataset.del, isCase = b.dataset.type === 'Procedure Use';
-          var n = S.M.txns.filter(function (x) { return x.id === id; }).length;
-          askPasscode('ลบ ' + id + (n > 1 ? ' (' + n + ' แถว)' : '')).then(function (pc) { if (pc) act('deleteTxn', { txnId: id, passcode: pc, scope: isCase ? 'delete_cases' : 'delete_stock' }); });
-        };
-      });
     };
     $('#mv-q').oninput = debounce(function (e) { S.f.movQ = e.target.value; draw(); }, 200);
     $('#mv-type').onchange = function (e) { S.f.movType = e.target.value; draw(); };
     $('#mv-from').onchange = function (e) { S.f.movFrom = e.target.value; draw(); };
     $('#mv-to').onchange = function (e) { S.f.movTo = e.target.value; draw(); };
     $('#mv-more').onclick = function () { S.f.movLimit += 500; draw(); };
+    $('#mv-reset').onclick = function () { S.f.movQ = ''; S.f.movType = ''; S.f.movFrom = ''; S.f.movTo = ''; pMovements(v); };
     $('#mv-csv').onclick = function () {
       downloadCSV('INR_movements', [['วันที่', 'Transaction ID', 'ประเภท', 'HN', 'Item ID', 'รายการ', 'จำนวน', 'จาก', 'ไปยัง', 'การวินิจฉัย', 'หัตถการ', 'เวร', 'ผู้บันทึก', 'หมายเหตุ', 'สารทึบรังสี']].concat(filtered().map(function (x) {
         return [x.date, x.id, typeName(x), x.hn, x.itemId, itemName(x.itemId), x.qty, x.from ? locName(x.from) : '', x.to ? locName(x.to) : '', x.disease, x.procedure, x.shift, x.tech, x.note, x.contrast];
@@ -3316,15 +3301,15 @@ if (typeof window !== 'undefined') {
     v.innerHTML = (S.editingCase ? '<div class="banner">' + ic('edit', 'sm') + '<span>กำลังแก้ไขเคส ' + esc(S.editingCase) + '</span><span class="spacer"></span><button class="btn sm" id="cf-cancel">ยกเลิกการแก้ไข</button></div>' : '') +
       '<div class="case-layout"><div class="stack">' +
       '<div class="card">' + cardH('ข้อมูลเคส', 'casePlus') + '<div class="form-grid">' +
-      '<label class="f req"><span>วันที่</span><input type="date" id="cf-date" value="' + esc(d.date) + '"></label>' +
-      '<label class="f req"><span>HN</span><input id="cf-hn" value="' + esc(d.hn) + '" autocomplete="off" inputmode="numeric"></label>' +
-      '<label class="f"><span>การวินิจฉัย</span><select id="cf-dis">' + options(L.diseases, d.disease, 'เลือก') + '</select></label>' +
-      '<label class="f"><span>เวร</span><select id="cf-shift">' + options(L.shifts, d.shift, 'เลือก') + '</select></label>' +
+      '<label class="f req half"><span>วันที่</span><input type="date" id="cf-date" value="' + esc(d.date) + '"></label>' +
+      '<label class="f half"><span>เวร</span><select id="cf-shift">' + options(L.shifts, d.shift, 'เลือก') + '</select></label>' +
+      '<label class="f req half"><span>HN</span><input id="cf-hn" value="' + esc(d.hn) + '" autocomplete="off" inputmode="numeric"></label>' +
+      '<label class="f half"><span>การวินิจฉัย</span><select id="cf-dis">' + options(L.diseases, d.disease, 'เลือก') + '</select></label>' +
       '<div class="f full req"><span>หัตถการ</span>' + msel('cf-procs', L.procedures, d.procedures) + '</div>' +
       '<div class="f full req"><span>ผู้ปฏิบัติงาน</span>' + msel('cf-techs', S.M.users.map(function (u) { return u.nickname; }), d.techs) + '</div>' +
-      '<label class="f full"><span>ภาวะแทรกซ้อน / หมายเหตุ</span><textarea id="cf-notes" rows="2">' + esc(d.notes) + '</textarea></label>' +
+      '<label class="f full"><span>ภาวะแทรกซ้อน / หมายเหตุ</span><textarea id="cf-notes" class="ta2" rows="2">' + esc(d.notes) + '</textarea></label>' +
       '</div></div>' +
-      '<div class="card">' + cardH('เลือกอุปกรณ์', 'box') + '<div class="toolbar">' + searchBox('cf-q', '', 'ค้นหาอุปกรณ์') + '<select id="cf-cat">' + options(L.categories, '', 'ทุกหมวด') + '</select></div><div class="picker" id="cf-picker"></div></div>' +
+      '<div class="card">' + cardH('เลือกอุปกรณ์', 'box') + '<div class="toolbar one-row pick-row">' + searchBox('cf-q', '', 'ค้นหาอุปกรณ์') + '<select id="cf-cat">' + options(L.categories, '', 'หมวด') + '</select></div><div class="picker" id="cf-picker"></div></div>' +
       '</div><div class="card cart">' + cardH('อุปกรณ์ที่ใช้', 'list', '<span class="tag g" id="cf-count">0</span>') + '<div id="cf-cart"></div>' +
       '<button class="btn primary block mt" id="cf-submit">' + ic('check', 'sm') + (S.editingCase ? 'บันทึกการแก้ไข' : 'บันทึกเคส') + '</button>' +
       '<button class="btn block" id="cf-clear" style="margin-top:8px">ล้างฟอร์ม</button></div></div>';
@@ -3342,10 +3327,15 @@ if (typeof window !== 'undefined') {
         if (i.consignmentOnly && !pq) return false;
         if (pcat && i.category !== pcat) return false;
         return !pq || (i.name + ' ' + i.hoId + ' ' + i.company).toLowerCase().indexOf(pq) >= 0;
-      }).sort(function (a, b) { return a.name.localeCompare(b.name); }).slice(0, 150);
+      });
+      var cats = S.M.lists.categories, catIdx = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
+      list.sort(function (a, b) { return (catIdx(a.category) - catIdx(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); });
+      var lastCat = null;
       $('#cf-picker').innerHTML = list.map(function (i) {
+        var head = '';
+        if (!pcat && i.category !== lastCat) { lastCat = i.category; head = '<div class="pi-cat">' + esc(i.category || 'ไม่ระบุหมวด') + '</div>'; }
         var subs = caseQuotas(i.itemId).map(function (q2) { return '<span class="tag amber">' + ic('repeat', 'sm') + 'ทดแทน ' + esc(q2.subName) + ' · เหลือ ' + freePieces(q2).length + '/' + q2.total + '</span>'; }).join('');
-        return '<div class="pi" data-id="' + esc(i.itemId) + '"><span class="grow"><span class="pi-t">' + esc(i.name) + '</span>' + (subs ? '<span class="pi-sub">' + subs + '</span>' : '') + '</span><span class="pi-left nowrap' + (i.retail <= 0 ? ' neg' : '') + '"><small>คลังปลีก</small><b>' + n0(i.retail) + '</b></span><span class="add">' + ic('plus') + '</span></div>';
+        return head + '<div class="pi" data-id="' + esc(i.itemId) + '"><span class="grow"><span class="pi-t">' + esc(i.name) + '</span>' + (subs ? '<span class="pi-sub">' + subs + '</span>' : '') + '</span><span class="pi-left nowrap' + (i.retail <= 0 ? ' neg' : '') + '"><small>คลังปลีก</small><b>' + n0(i.retail) + '</b></span><span class="add">' + ic('plus') + '</span></div>';
       }).join('') || emptyHtml('ไม่พบรายการ', 'search');
       $$('.pi', $('#cf-picker')).forEach(function (p) { p.onclick = function () { addToCart(p.dataset.id); }; });
     };
@@ -3402,7 +3392,6 @@ if (typeof window !== 'undefined') {
     S.cart.forEach(fitPieces);
     el.innerHTML = S.cart.map(function (c, i) {
       var it = S.M.itemsById[c.itemId]; if (!it) return '';
-      var after = it.retail - Number(c.qty || 0);
       var qs = c.pieces ? caseQuotas(c.itemId) : [];
       var tags = (c.pieces || []).filter(Boolean).map(function (k) { return '<span class="tag amber">' + esc(pieceLabel(k)) + '</span>'; }).join(' ');
       var pieceSel = c.pieces ? '<div class="pieces-sel">' + c.pieces.map(function (k, u) {
@@ -3412,9 +3401,7 @@ if (typeof window !== 'undefined') {
         });
         return '<label class="row small">' + ic('repeat', 'sm') + '<span class="nowrap">' + (c.pieces.length > 1 ? 'ชิ้น ' + (u + 1) : 'ทดแทน') + '</span><select data-pc="' + i + '|' + u + '">' + options(opts, k) + '</select></label>';
       }).join('') + '</div>' : '';
-      return '<div class="cart-line"><div class="top"><span class="grow">' + esc(it.name) + (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + '</span>' + (INR.isContrast(it.category) ? '<label class="ml-in" title="ปริมาณ (ml)">' + ic('drop', 'sm') + '<input type="number" min="0" placeholder="ml *" data-ml="' + i + '" value="' + esc(c.volumeMl) + '"></label>' : '') + '<span class="qty"><button data-minus="' + i + '">−</button><input type="number" min="1" data-q="' + i + '" value="' + esc(c.qty) + '"><button data-plus="' + i + '">+</button></span><button class="icon-btn danger" data-rm="' + i + '">' + ic('x', 'sm') + '</button></div>' +
-        '<div class="small ' + (after < 0 ? 'neg' : 'muted') + '" style="margin-top:4px">คลังปลีก ' + n0(it.retail) + ' → ' + n0(after) + '</div>' +
-        pieceSel +
+      return '<div class="cart-line"><div class="top"><span class="grow">' + esc(it.name) + (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + pieceSel + '</span>' + (INR.isContrast(it.category) ? '<label class="ml-in" title="ปริมาณ (ml)"><input type="number" min="0" placeholder="ml *" data-ml="' + i + '" value="' + esc(c.volumeMl) + '"></label>' : '') + '<span class="qty"><button data-minus="' + i + '">−</button><input type="number" min="1" data-q="' + i + '" value="' + esc(c.qty) + '"><button data-plus="' + i + '">+</button></span><button class="icon-btn danger" data-rm="' + i + '">' + ic('x', 'sm') + '</button></div>' +
         '</div>';
     }).join('') || emptyHtml('ยังไม่ได้เลือกอุปกรณ์', 'box');
     $$('[data-minus]', el).forEach(function (b) { b.onclick = function () { var c = S.cart[+b.dataset.minus]; c.qty = Math.max(1, Number(c.qty) - 1); drawCart(); }; });
@@ -3463,9 +3450,9 @@ if (typeof window !== 'undefined') {
    * ประวัติเคส
    * ===================================================================== */
   function pHistory(v) {
-    v.innerHTML = '<div class="toolbar">' + searchBox('ch-q', S.f.histQ, 'ค้นหา HN / การวินิจฉัย / หัตถการ') +
-      '<input type="date" id="ch-from" value="' + esc(S.f.histFrom) + '" title="ตั้งแต่"><input type="date" id="ch-to" value="' + esc(S.f.histTo) + '" title="ถึง">' +
-      '<button class="icon-btn" id="ch-reset" title="ล้างตัวกรอง">' + ic('refresh') + '</button><span class="spacer"></span><button class="icon-btn" id="ch-csv" title="CSV">' + ic('download') + '</button><button class="icon-btn hm" id="ch-print" title="พิมพ์">' + ic('print') + '</button></div>' +
+    v.innerHTML = '<div class="toolbar flt"><div class="frow">' + searchBox('ch-q', S.f.histQ, 'ค้นหา HN / การวินิจฉัย / หัตถการ') + '</div>' +
+      '<div class="drow">' + dateBox('ch-from', S.f.histFrom, 'From') + dateBox('ch-to', S.f.histTo, 'To') +
+      '<span class="spacer"></span><button class="icon-btn" id="ch-reset" title="ล้างตัวกรอง">' + ic('refresh') + '</button><button class="icon-btn" id="ch-csv" title="CSV">' + ic('download') + '</button><button class="icon-btn hm" id="ch-print" title="พิมพ์">' + ic('print') + '</button></div></div>' +
       '<div class="tbl-wrap"><table class="tbl" id="ch-table"></table></div><div class="row" style="margin-top:8px"><span class="small muted" id="ch-count"></span><button class="btn sm hidden" id="ch-more">แสดงเพิ่ม</button></div>';
     var filtered = function () {
       var q = S.f.histQ.toLowerCase();
@@ -4161,6 +4148,10 @@ if (typeof window !== 'undefined') {
       (add ? '<button type="button" class="combo-add" title="เพิ่มรายการใหม่">' + ic('plus', 'sm') + '</button>' : '') +
       '</div><input type="hidden" id="' + id + '" value="' + esc(cur ? cur.v : '') + '"><div class="combo-list hidden"></div></div>';
   }
+  /* Date filter box with a From / To hint while empty (iOS shows nothing in an empty date box) */
+  function dateBox(id, v, hint) { return '<span class="dfbox' + (v ? '' : ' noval') + '"><input type="date" id="' + id + '" value="' + esc(v || '') + '" title="' + hint + '"><span class="ph">' + hint + '</span></span>'; }
+  document.addEventListener('input', dateEmpty, true); document.addEventListener('change', dateEmpty, true);
+  function dateEmpty(e) { var t = e.target; if (t && t.type === 'date' && t.parentNode && t.parentNode.classList && t.parentNode.classList.contains('dfbox')) t.parentNode.classList.toggle('noval', !t.value); }
   function itemPick(id, selv, add) { return combo(id, itemOpts, selv, 'พิมพ์ชื่อ / HO ID', add); }
   function bindPick(root) {
     $$('.combo', root).forEach(function (cb) {
@@ -4215,6 +4206,7 @@ if (typeof window !== 'undefined') {
     var get = function () { return $$('input[type=checkbox]', w).filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); };
     var show = function () {
       var v = get();
+      if (w.classList.contains('compact')) { $('.msel-v', w).innerHTML = v.length ? esc(v.join(', ')) : '<span class="muted">' + esc(ph || 'เลือก') + '</span>'; return; }
       $('.msel-v', w).innerHTML = v.length ? v.map(function (x) { return '<span class="mchip">' + esc(x) + '<i data-un="' + esc(x) + '">×</i></span>'; }).join('') : '<span class="muted">' + esc(ph || 'เลือก') + '</span>';
       $$('[data-un]', w).forEach(function (u) { u.onclick = function (e) { e.stopPropagation(); $$('input[type=checkbox]', w).forEach(function (c) { if (c.value === u.dataset.un) c.checked = false; }); show(); onChange(get()); }; });
     };
@@ -4399,7 +4391,7 @@ if (typeof window !== 'undefined') {
    * ===================================================================== */
   function pVExchange(v) {
     var f = S.f.vexc || (S.f.vexc = { q: '' });
-    v.innerHTML = '<div class="toolbar">' + searchBox('vx-q', f.q, 'ค้นหา รายการ / บริษัท') + '<span class="spacer"></span><button class="btn primary" id="vx-add">' + ic('swap', 'sm') + 'แลกสินค้า</button></div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
+    v.innerHTML = '<div class="toolbar one-row">' + searchBox('vx-q', f.q, 'ค้นหา รายการ / บริษัท') + '<button class="btn primary" id="vx-add">' + ic('swap', 'sm') + 'แลกสินค้า</button></div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
     var draw = function () {
       var q = f.q.toLowerCase();
       var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
@@ -4538,12 +4530,11 @@ if (typeof window !== 'undefined') {
     var dueN = act2.filter(function (a) { return a.due; }).length;
     v.innerHTML = '<div class="tabs"><button data-tab="active" class="' + (f.tab === 'active' ? 'active' : '') + '">' + ic('monitor', 'sm') + 'ใช้งาน (' + act2.length + ')</button><button data-tab="archive" class="' + (f.tab === 'archive' ? 'active' : '') + '">' + ic('archive', 'sm') + 'ชำรุด / จำหน่าย (' + (A.length - act2.length) + ')</button></div>' +
       (f.tab === 'active' ? '<div class="grid g4 kpis">' + kpiCard('Active', 'ใช้งาน', cnt('Active'), 'check', f.st === 'Active') + kpiCard('Under Repair', 'ส่งซ่อม', cnt('Under Repair'), 'wrench', f.st === 'Under Repair') + kpiCard('Standby', 'สำรอง', cnt('Standby'), 'layers', f.st === 'Standby') + kpiCard('__due__', 'ถึงกำหนดตรวจ', dueN, 'calendar', f.st === '__due__', dueN > 0) + '</div>' : '') +
-      '<div class="toolbar mt">' + searchBox('as-q', f.q, 'ค้นหา ชื่อ / เลขครุภัณฑ์ / S/N') +
-      '<select id="as-room">' + options(uniq(A.map(function (a) { return a.room; })), f.room, 'ทุกห้อง') + '</select>' +
+      '<div class="toolbar mt as-bar"><div class="frow">' + searchBox('as-q', f.q, 'ค้นหา ชื่อ / เลขครุภัณฑ์ / S/N') + '<button class="icon-btn" id="as-scan" title="สแกน QR / barcode">' + ic('scan') + '</button></div>' +
+      '<div class="drow"><select id="as-room">' + options(uniq(A.map(function (a) { return a.room; })), f.room, 'ทุกห้อง') + '</select>' +
       '<select id="as-cat">' + options(ASSET_CATS, f.cat, 'ทุกประเภท') + '</select>' +
-      '<button class="icon-btn" id="as-reset" title="ล้างตัวกรอง">' + ic('refresh') + '</button><span class="spacer"></span>' +
-      '<button class="icon-btn" id="as-scan" title="สแกน QR">' + ic('scan') + '</button><button class="icon-btn" id="as-csv" title="CSV">' + ic('download') + '</button><button class="icon-btn hm" id="as-print" title="พิมพ์">' + ic('print') + '</button>' +
-      '<button class="btn primary" id="as-add">' + ic('plus', 'sm') + 'เพิ่มครุภัณฑ์</button></div><div class="tbl-wrap"><table class="tbl" id="as-t"></table></div><div class="small muted" style="margin-top:8px" id="as-n"></div>';
+      '<button class="icon-btn" id="as-reset" title="ล้างตัวกรอง">' + ic('refresh') + '</button><button class="icon-btn" id="as-csv" title="CSV">' + ic('download') + '</button><button class="icon-btn hm" id="as-print" title="พิมพ์">' + ic('print') + '</button>' +
+      '<button class="icon-btn add" id="as-add" title="เพิ่มครุภัณฑ์">' + ic('plus') + '</button></div></div><div class="tbl-wrap"><table class="tbl" id="as-t"></table></div><div class="small muted" style="margin-top:8px" id="as-n"></div>';
     var filtered = function () {
       var q = f.q.toLowerCase();
       return A.filter(function (a) {
@@ -4753,7 +4744,7 @@ if (typeof window !== 'undefined') {
   function procFy() { if (!S.f.fy) S.f.fy = fyNow(); return S.f.fy; }
   function fyOk(fy) { var f = procFy(); return f === 'all' || String(fy) === f; }
   function procToolbar(prefix, q, ph, addLabel) {
-    return '<div class="toolbar">' + searchBox(prefix + '-q', q, ph) + '<select id="' + prefix + '-fy">' + fyOptions(procFy()) + '</select><span class="spacer"></span>' +
+    return '<div class="toolbar fy-bar"><div class="frow"><select class="fy-sel" id="' + prefix + '-fy">' + fyOptions(procFy()) + '</select>' + searchBox(prefix + '-q', q, ph) + '</div><span class="spacer"></span>' +
       '<button class="icon-btn" id="' + prefix + '-csv" title="CSV">' + ic('download') + '</button>' + (addLabel ? '<button class="btn primary" id="' + prefix + '-add">' + ic('plus', 'sm') + addLabel + '</button>' : '') + '</div>';
   }
   function bindProcToolbar(v, prefix, fstate, redraw, rerender) {
@@ -5028,7 +5019,7 @@ if (typeof window !== 'undefined') {
     var f = S.f.recv || (S.f.recv = { q: '', st: 'Awaiting Delivery' });
     var list0 = S.X.rcs.filter(function (c) { return fyOk(c.source ? c.source.fy : INR.fiscalYearBE(c.date)); });
     v.innerHTML = procKpis([['รอส่งของ', list0.filter(function (c) { return c.status === 'Awaiting Delivery'; }).length, 'truck'], ['รับเข้าคลังแล้ว', list0.filter(function (c) { return c.status === 'Completed'; }).length, 'check'], ['ใบสั่งที่ยังไม่มีใบรับ', S.X.pos.concat(S.X.sps).filter(function (x) { return x.status === 'Pending PO' && !x.receipt && fyOk(x.fy); }).length, 'file']]) +
-      '<div class="toolbar mt">' + searchBox('rc-q', f.q, 'ค้นหา รายการ / บริษัท / อ้างอิง') + chips('rc-st', [['Awaiting Delivery', 'รอส่งของ'], ['Completed', 'รับแล้ว'], ['', 'ทั้งหมด']], f.st) + '<select id="rc-fy">' + fyOptions(procFy()) + '</select><span class="spacer"></span>' +
+      '<div class="toolbar mt fy-bar"><div class="frow"><select class="fy-sel" id="rc-fy">' + fyOptions(procFy()) + '</select>' + searchBox('rc-q', f.q, 'ค้นหา รายการ / บริษัท / อ้างอิง') + '</div>' + chips('rc-st', [['Awaiting Delivery', 'รอส่งของ'], ['Completed', 'รับแล้ว'], ['', 'ทั้งหมด']], f.st) + '<span class="spacer"></span>' +
       '<button class="icon-btn" id="rc-csv" title="CSV">' + ic('download') + '</button><button class="btn primary" id="rc-add">' + ic('plus', 'sm') + 'รับของ</button></div><div class="tbl-wrap"><table class="tbl" id="rc-t"></table></div>';
     var rows = function () { var q = f.q.toLowerCase(); return list0.filter(function (c) { return (!f.st || c.status === f.st) && (!q || [c.name, c.company, c.remarks, c.hoId].join(' ').toLowerCase().indexOf(q) >= 0); }).slice().reverse(); };
     var draw = function () {
