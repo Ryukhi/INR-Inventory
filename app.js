@@ -1,4 +1,4 @@
-/* INR Stock v2 4.4.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.4.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.4.0';
+var INR_VERSION = '4.4.1';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -3330,13 +3330,13 @@ if (typeof window !== 'undefined') {
       });
       var cats = S.M.lists.categories, catIdx = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
       list.sort(function (a, b) { return (catIdx(a.category) - catIdx(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); });
-      var lastCat = null;
+      var lastCat = null, open = false;
       $('#cf-picker').innerHTML = list.map(function (i) {
         var head = '';
-        if (!pcat && i.category !== lastCat) { lastCat = i.category; head = '<div class="pi-cat">' + esc(i.category || 'ไม่ระบุหมวด') + '</div>'; }
+        if (!pcat && i.category !== lastCat) { lastCat = i.category; head = (open ? '</div>' : '') + '<div class="pi-grp"><div class="pi-cat">' + esc(i.category || 'ไม่ระบุหมวด') + '</div>'; open = true; }
         var subs = caseQuotas(i.itemId).map(function (q2) { return '<span class="tag amber">' + ic('repeat', 'sm') + 'ทดแทน ' + esc(q2.subName) + ' · เหลือ ' + freePieces(q2).length + '/' + q2.total + '</span>'; }).join('');
         return head + '<div class="pi" data-id="' + esc(i.itemId) + '"><span class="grow"><span class="pi-t">' + esc(i.name) + '</span>' + (subs ? '<span class="pi-sub">' + subs + '</span>' : '') + '</span><span class="pi-left nowrap' + (i.retail <= 0 ? ' neg' : '') + '"><small>คลังปลีก</small><b>' + n0(i.retail) + '</b></span><span class="add">' + ic('plus') + '</span></div>';
-      }).join('') || emptyHtml('ไม่พบรายการ', 'search');
+      }).join('') + (open ? '</div>' : '') || emptyHtml('ไม่พบรายการ', 'search');
       $$('.pi', $('#cf-picker')).forEach(function (p) { p.onclick = function () { addToCart(p.dataset.id); }; });
     };
     $('#cf-q').oninput = debounce(function (e) { pq = e.target.value.toLowerCase(); drawPicker(); }, 150);

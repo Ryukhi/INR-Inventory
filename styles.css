@@ -182,7 +182,7 @@ table.tbl { border-collapse: collapse; width: 100%; font-size: 13px; }
 .picker .pi:hover { background: var(--hover); }
 .picker .pi .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .picker .pi .add { color: var(--g); }
-.picker .pi-cat { position: sticky; top: 0; z-index: 1; background: var(--g-50); color: var(--g-600); font-weight: 600; padding: 6px 12px; border-bottom: 1px solid var(--line-2); }
+.picker .pi-cat { position: sticky; top: 0; z-index: 1; background: linear-gradient(var(--g-50), var(--g-50)), var(--card); color: var(--g-600); font-weight: 600; padding: 6px 12px; border-bottom: 1px solid var(--line-2); }
 .cart { position: sticky; top: 76px; }
 .cart-line { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
 .cart-line .top { display: flex; gap: 8px; align-items: center; min-width: 0; }
@@ -692,9 +692,11 @@ html.theme-anim, html.theme-anim * { transition: background-color .3s, border-co
    ===================================================================== */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 /* iPhone date boxes: same height as every other field */
-input[type=date], input[type=month], input[type=time] { -webkit-appearance: none; appearance: none; height: 36px; line-height: 20px; min-width: 0; }
-input[type=date]::-webkit-date-and-time-value, input[type=month]::-webkit-date-and-time-value, input[type=time]::-webkit-date-and-time-value { text-align: left; min-height: 20px; margin: 0; }
-input[type=date]::-webkit-calendar-picker-indicator { margin-left: 2px; }
+@media (max-width: 768px) {
+  input[type=date], input[type=month], input[type=time] { -webkit-appearance: none; appearance: none; height: 36px; line-height: 20px; min-width: 0; }
+  input[type=date]::-webkit-date-and-time-value, input[type=month]::-webkit-date-and-time-value, input[type=time]::-webkit-date-and-time-value { text-align: left; min-height: 20px; margin: 0; }
+  input[type=date]::-webkit-calendar-picker-indicator { margin-left: 2px; }
+}
 /* Date filter with From / To hint */
 .dfbox { position: relative; display: inline-flex; width: 150px; flex: 0 1 150px; min-width: 0; }
 .dfbox input { width: 100%; }
@@ -785,3 +787,9 @@ textarea.ta2 { height: 72px; min-height: 72px; resize: vertical; }
 .toolbar.as-bar .drow { flex: 1 1 auto; }
 .toolbar.as-bar .drow > select { flex: 1 1 0; min-width: 0; max-width: 180px; }
 @media (max-width: 768px) { .toolbar.as-bar .frow, .toolbar.as-bar .drow { flex-basis: 100%; } .toolbar.as-bar .drow > select { max-width: none; } }
+/* v4.4.1 computer: date boxes keep their natural size, as before v4.4.0 */
+@media (min-width: 769px) {
+  .dfbox { width: auto; flex: 0 0 auto; }
+  .dfbox input { width: auto; }
+  .form-grid > label.f.half > input[type=date], .mf-form > label.f:not(.full) > input[type=date] { width: auto; }
+}
