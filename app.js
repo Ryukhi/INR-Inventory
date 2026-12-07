@@ -1,4 +1,4 @@
-/* INR Stock v2 4.4.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.4.2 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.4.1';
+var INR_VERSION = '4.4.2';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -4137,7 +4137,8 @@ if (typeof window !== 'undefined') {
   /* ---------- Combobox: type to search, pick from list ---------- */
   var PICKS = {};
   function itemOpts() {
-    return S.M.items.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (i) {
+    var cats = S.M.lists.categories, ci = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
+    return S.M.items.slice().sort(function (a, b) { return (ci(a.category) - ci(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); }).map(function (i) {
       return { v: i.itemId, l: i.name, s: [i.hoId, i.category].filter(Boolean).join(' · '), k: i.company };
     });
   }

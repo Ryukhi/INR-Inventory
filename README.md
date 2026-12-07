@@ -1,4 +1,4 @@
-# INR Inventory (INR Stock v2) — v4.4.1
+# INR Inventory (INR Stock v2) — v4.4.2
 
 The INR inventory web app for desktop and phone. Updated 2026-12-06.
 
@@ -75,6 +75,7 @@ The passcodes are kept in the Supabase `Settings` rows and can be changed in **�
 
 ## Version history (short)
 
+- **4.4.2** (2026-12-07): item pickers in every form (รับเข้า, จ่ายออก, โอน, แลก, ยืม, จัดซื้อ …) list items by the category order in ตั้งค่า, then A–Z.
 - **4.4.1** (2026-12-07): case item picker shows only the current category header while scrolling; on the computer, date boxes are back to their pre-4.4.0 size.
 - **4.4.0** (2026-12-06): Ryu's phone review, applied on desktop too.
   - หน้าแรก: only เคสวันนี้ / เคสเดือนนี้, then ประกาศ, สารทึบรังสี, ติดตาม, การวินิจฉัย, หัตถการ, เคสตามเวร (ใกล้หมด, ยอดติดลบ and the quick buttons removed).
