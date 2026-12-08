@@ -1,4 +1,4 @@
-/* INR Stock v2 4.4.2 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.4.3 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.4.2';
+var INR_VERSION = '4.4.3';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -2767,10 +2767,10 @@ if (typeof window !== 'undefined') {
     a.download = name + '_' + today() + '.csv';
     document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  function printHtml(title, html) {
+  function printHtml(title, html, noDate) {
     var w = window.open('', '_blank');
     if (!w) { toast('กรุณาอนุญาตป๊อปอัป', 'err'); return; }
-    w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>body{font-family:"Noto Sans Thai",sans-serif;font-size:11px;margin:16px}h1{font-size:16px;margin:0 0 4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left}th{background:#f3f4f6}.num{text-align:right}svg{display:none}</style></head><body><h1>' + esc(title) + '</h1><div style="color:#666;margin-bottom:8px">' + esc(fmtDate(today())) + '</div>' + html + '<script>window.onload=function(){window.print()}<\/script></body></html>');
+    w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>body{font-family:"Noto Sans Thai",sans-serif;font-size:11px;margin:16px}h1{font-size:16px;margin:0 0 4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left}th{background:#f3f4f6}.num{text-align:right}svg{display:none}</style></head><body><h1>' + esc(title) + '</h1>' + (noDate ? '' : '<div style="color:#666;margin-bottom:8px">' + esc(fmtDate(today())) + '</div>') + html + '<script>window.onload=function(){window.print()}<\/script></body></html>');
     w.document.close();
   }
   function tableHtml(head, rows) {
@@ -2926,7 +2926,7 @@ if (typeof window !== 'undefined') {
     $('#st-add').onclick = function () { openItemForm(null); };
     $('#st-cols').onclick = function (e) { toggleCols(e.currentTarget.parentNode); };
     $('#st-csv').onclick = function () { var d = stockExport(); downloadCSV('INR_stock', [d.head].concat(d.rows)); };
-    $('#st-print').onclick = function () { var d = stockExport(); printHtml('คลังเวชภัณฑ์ INR' + (S.f.stockCat.length ? ' · ' + S.f.stockCat.join(', ') : ''), tableHtml(d.head, d.rows)); };
+    $('#st-print').onclick = function () { printHtml('คลังเวชภัณฑ์ INR วันที่ ' + fmtDate(today()), stockPrintHtml(), true); };
     drawStock();
   }
 
@@ -3015,6 +3015,19 @@ if (typeof window !== 'undefined') {
       var off = function (e) { if (!pop.contains(e.target) && !anchor.contains(e.target)) { pop.remove(); document.removeEventListener('mousedown', off); } };
       document.addEventListener('mousedown', off);
     }, 0);
+  }
+
+  /* Print exactly what the stock table shows: same columns, rows and order */
+  function stockPrintHtml() {
+    var t = $('#st-table'); if (!t) return '';
+    var head = $$('thead th', t).map(function (th) { return th.textContent.replace(/\s*[↑↓]\s*$/, ''); });
+    var nums = $$('thead th', t).map(function (th) { return th.classList.contains('num'); });
+    var body = $$('tbody tr', t).map(function (tr) {
+      if (tr.classList.contains('stock-cat')) return '<tr class="cat"><td colspan="' + head.length + '">' + esc(tr.textContent) + '</td></tr>';
+      if (!tr.dataset.key) return '';
+      return '<tr class="' + (tr.classList.contains('grp') ? 'grp' : tr.classList.contains('sub') ? 'sub' : '') + '">' + $$('td', tr).map(function (td, i) { return '<td' + (nums[i] ? ' class="num"' : '') + '>' + esc(td.textContent) + '</td>'; }).join('') + '</tr>';
+    }).join('');
+    return '<style>tr.cat td{background:#e9f6f0;font-weight:600}tr.grp td{font-weight:600;background:#fafafa}tr.sub td:first-child{padding-left:18px}</style><table><thead><tr>' + head.map(function (h, i) { return '<th' + (nums[i] ? ' class="num"' : '') + '>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + body + '</tbody></table>';
   }
 
   function stockExport() {
