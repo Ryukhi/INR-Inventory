@@ -1,4 +1,4 @@
-/* INR Stock v2 4.4.3 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.5.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.4.3';
+var INR_VERSION = '4.5.0';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -2315,6 +2315,7 @@ if (typeof window !== 'undefined') {
     bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0"/>',
     mega: '<path d="M3 10v4h4l6 4V6L7 10zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/>',
     menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    grip: '<circle cx="9" cy="6" r="1.2"/><circle cx="15" cy="6" r="1.2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/><circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="18" r="1.2"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
@@ -2777,9 +2778,10 @@ if (typeof window !== 'undefined') {
     return '<table><thead><tr>' + head.map(function (h) { return '<th>' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td' + (typeof c === 'number' ? ' class="num"' : '') + '>' + esc(typeof c === 'number' ? n0(c) : c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table>';
   }
   function makeSortable(table) {
-    $$('th', table).forEach(function (th, ci) {
+    $$('th', table).forEach(function (th) {
       th.classList.add('sortable');
       th.onclick = function () {
+        var ci = [].indexOf.call(th.parentNode.children, th);
         var tb = $('tbody', table), dir = th.dataset.dir === 'asc' ? -1 : 1;
         $$('th', table).forEach(function (x) { delete x.dataset.dir; });
         th.dataset.dir = dir === 1 ? 'asc' : 'desc';
@@ -3179,10 +3181,21 @@ if (typeof window !== 'undefined') {
   /* =====================================================================
    * นับสต็อก (ปรับยอด)
    * ===================================================================== */
+  /* Item order used on the stock page: หมวด as set in ตั้งค่า, then name (a group's items together, in the group's order) */
+  function stockOrderCmp() {
+    var cats = S.M.lists.categories, ci = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
+    var gpos = function (i) { var g = i.groupId && S.M.groupsById[i.groupId]; return g ? g.members.indexOf(i) : -1; };
+    var nm = function (i) { var g = i.groupId && S.M.groupsById[i.groupId]; return g && g.members.length ? g.name : i.name; };
+    return function (a, b) {
+      return (ci(a.category) - ci(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') ||
+        String(nm(a)).localeCompare(String(nm(b)), 'th', { numeric: true, sensitivity: 'base' }) || (gpos(a) - gpos(b)) ||
+        String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' });
+    };
+  }
   function pCount(v) {
     var q = '', cat = '', LOCS = ['Main', 'Retail', 'Buffer'];
     // Order: ผู้บันทึก | ค้นหารายการ (one row) → หมวด → หมายเหตุ → table
-    v.innerHTML = '<div class="card">' +
+    v.innerHTML = '<div class="card recon">' +
       '<div class="toolbar one-row staff-row">' + staffInline('ad-user') + searchBox('ad-q', '', 'ค้นหารายการ') + '</div>' + catChips('ad-cats', '') +
       '<div class="form-grid"><label class="f full"><span>หมายเหตุ</span><input id="ad-note"></label></div>' +
       '<div class="tbl-wrap mt" style="max-height:60vh"><table class="tbl" id="ad-table"><thead><tr><th class="name">รายการ</th><th class="num">คลัง INR</th><th class="num">คลังปลีก</th><th class="num">คลังสำรอง</th></tr></thead><tbody id="ad-body"></tbody></table></div>' +
@@ -3194,7 +3207,7 @@ if (typeof window !== 'undefined') {
       return 'เดิม ' + n0(sys) + (d ? ' · <span class="' + (d < 0 ? 'neg' : 'pos') + '">' + (d > 0 ? '+' : '') + n0(d) + '</span>' : ' · ตรง');
     };
     var draw = function () {
-      var list = S.M.items.filter(function (i) { return (!cat || i.category === cat) && (!q || (i.name + ' ' + i.hoId).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return String(a.category || '').localeCompare(String(b.category || ''), 'th') || a.name.localeCompare(b.name, 'th'); });
+      var list = S.M.items.filter(function (i) { return (!cat || i.category === cat) && (!q || (i.name + ' ' + i.hoId).toLowerCase().indexOf(q) >= 0); }).sort(stockOrderCmp());
       $('#ad-body').innerHTML = list.map(function (i) {
         return '<tr><td class="name">' + esc(i.name) + '</td>' + LOCS.map(function (l) {
           var k = l + '|' + i.itemId, a = S.countVals[k], sys = i[l.toLowerCase()];
@@ -3229,13 +3242,15 @@ if (typeof window !== 'undefined') {
   function pHo(v) {
     var q = '', cat = '';
     // Order: ผู้บันทึก | ค้นหารายการ (one row) → หมวด → หมายเหตุ → table
-    v.innerHTML = '<div class="card">' +
+    v.innerHTML = '<div class="card recon">' +
       '<div class="toolbar one-row staff-row">' + staffInline('ho-user') + searchBox('ho-q', '', 'ค้นหารายการ / HO ID') + '</div>' + catChips('ho-cats', '') +
       '<div class="form-grid"><label class="f full"><span>หมายเหตุ</span><input id="ho-note"></label></div>' +
       '<div class="tbl-wrap mt" style="max-height:62vh"><table class="tbl" id="ho-table"><thead><tr><th class="name">รายการ / กลุ่ม</th><th class="num">ยอดรวม</th><th class="num">HO เดิม</th><th class="num">HO ใหม่</th><th class="fit">ตรวจล่าสุด</th></tr></thead><tbody id="ho-body"></tbody></table></div>' +
       '<div class="row mt"><span class="spacer"></span><button class="btn primary" id="ho-save">' + ic('check', 'sm') + 'บันทึก</button></div></div>';
     var draw = function () {
-      var rows = stockRows().filter(function (r) { return !r.free && (!cat || r.category === cat) && (!q || (r.name + ' ' + (r.hoId || '')).toLowerCase().indexOf(q) >= 0); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+      var rows = stockRows().filter(function (r) { return !r.free && (!cat || r.category === cat) && (!q || (r.name + ' ' + (r.hoId || '')).toLowerCase().indexOf(q) >= 0); });
+      var cats = S.M.lists.categories, ci = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
+      rows.sort(function (a, b) { return (ci(a.category) - ci(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); });
       $('#ho-body').innerHTML = rows.map(function (r) {
         var id = r.isGroup ? r.g.groupId : r.itemId;
         return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num">' + n0(r.ho) + '</td><td class="num"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
@@ -3784,7 +3799,7 @@ if (typeof window !== 'undefined') {
     v.innerHTML = '<div class="card"><div class="checks" style="margin-bottom:14px">' + Object.keys(LIST_LABELS).map(function (k) { return '<button class="chip' + (k === key ? ' on' : '') + '" data-lk="' + k + '">' + LIST_LABELS[k] + '</button>'; }).join('') + '</div>' +
       '<div class="row" style="margin-bottom:8px;flex-wrap:nowrap"><input id="ls-new" placeholder="เพิ่มรายการใหม่" style="flex:1"><button class="btn" id="ls-add">' + ic('plus', 'sm') + 'เพิ่ม</button></div>' +
       '<div class="list">' + d.list.map(function (x, i) {
-        return '<div class="li"><input value="' + esc(x) + '" data-ed="' + i + '" style="flex:1"><button class="icon-btn" data-up="' + i + '"' + (i ? '' : ' disabled') + '>' + ic('up', 'sm') + '</button><button class="icon-btn" data-dn="' + i + '"' + (i < d.list.length - 1 ? '' : ' disabled') + '>' + ic('down', 'sm') + '</button><button class="icon-btn danger" data-rm="' + i + '">' + ic('trash', 'sm') + '</button></div>';
+        return '<div class="li drow-s">' + gripHtml() + '<input value="' + esc(x) + '" data-ed="' + i + '" style="flex:1"><button class="icon-btn danger" data-rm="' + i + '">' + ic('trash', 'sm') + '</button></div>';
       }).join('') + '</div>' +
       '<div class="row mt"><span class="spacer"></span>' + (d.dirty ? '<span class="tag amber">ยังไม่บันทึก</span>' : '') + '<button class="btn primary" id="ls-save"' + (d.dirty ? '' : ' disabled') + '>' + ic('check', 'sm') + 'บันทึก</button></div></div>';
     var dirty = function () { d.dirty = true; setLists(v); };
@@ -3798,8 +3813,7 @@ if (typeof window !== 'undefined') {
     $('#ls-add').onclick = add;
     $('#ls-new').onkeydown = function (e) { if (e.key === 'Enter') add(); };
     $$('[data-ed]', v).forEach(function (i) { i.onchange = function () { d.list[+i.dataset.ed] = i.value.trim(); dirty(); }; });
-    $$('[data-up]', v).forEach(function (b) { b.onclick = function () { var i = +b.dataset.up, t = d.list[i]; d.list[i] = d.list[i - 1]; d.list[i - 1] = t; dirty(); }; });
-    $$('[data-dn]', v).forEach(function (b) { b.onclick = function () { var i = +b.dataset.dn, t = d.list[i]; d.list[i] = d.list[i + 1]; d.list[i + 1] = t; dirty(); }; });
+    dragSort($('.list', v), '.drow-s', function (order) { d.list = order.map(function (i) { return d.list[i]; }); dirty(); });
     $$('[data-rm]', v).forEach(function (b) { b.onclick = function () { d.list.splice(+b.dataset.rm, 1); dirty(); }; });
     $('#ls-save').onclick = function () {
       var removed = S.M.lists[key].filter(function (x) { return d.list.indexOf(x) < 0; });
@@ -3839,7 +3853,7 @@ if (typeof window !== 'undefined') {
       (S.M.groups.map(function (g) {
         return '<div class="card mt">' + cardH(esc(g.name) + ' <span class="tag">' + g.members.length + ' ขนาด</span>', '', '<button class="icon-btn" data-ge="' + esc(g.groupId) + '" title="แก้ไข">' + ic('edit', 'sm') + '</button><button class="icon-btn danger" data-gd="' + esc(g.groupId) + '" title="ลบ">' + ic('trash', 'sm') + '</button>') +
           '<div class="small muted" style="margin:-6px 0 8px">HO ID ' + esc(g.hoId || '—') + ' · ซื้อ ' + money(g.buy) + ' · ขาย ' + money(g.sell) + ' · HO ' + n0(g.ho) + '</div>' +
-          '<div class="list">' + (g.members.map(function (m) { return '<div class="li"><span class="grow">' + esc(m.name) + (m.free ? ' <span class="tag g">ฟรี</span>' : '') + '</span><span class="small muted nowrap">รวม ' + n0(m.total) + '</span><button class="btn sm" data-fr="' + esc(m.itemId) + '" data-v="' + (m.free ? '0' : '1') + '">' + (m.free ? 'เสียเงิน' : 'ฟรี') + '</button><button class="icon-btn" data-rm="' + esc(m.itemId) + '" title="นำออกจากกลุ่ม">' + ic('x', 'sm') + '</button></div>'; }).join('') || emptyHtml('ไม่มีรายการ')) + '</div></div>';
+          '<div class="list g-list" data-gid="' + esc(g.groupId) + '">' + (g.members.map(function (m) { return '<div class="li drow-s" data-id="' + esc(m.itemId) + '">' + (g.members.length > 1 ? gripHtml() : '') + '<span class="grow">' + esc(m.name) + (m.free ? ' <span class="tag g">ฟรี</span>' : '') + '</span><span class="small muted nowrap">รวม ' + n0(m.total) + '</span><button class="btn sm" data-fr="' + esc(m.itemId) + '" data-v="' + (m.free ? '0' : '1') + '">' + (m.free ? 'เสียเงิน' : 'ฟรี') + '</button><button class="icon-btn" data-rm="' + esc(m.itemId) + '" title="นำออกจากกลุ่ม">' + ic('x', 'sm') + '</button></div>'; }).join('') || emptyHtml('ไม่มีรายการ')) + '</div></div>';
       }).join('') || '<div class="card mt">' + emptyHtml('ยังไม่มีกลุ่ม', 'layers') + '</div>');
     $('#gr-new').onclick = function () { openGroupModal(''); };
     $('#gr-assign').onclick = function () { var i = $('#gr-item').value, g = $('#gr-grp').value; if (!i || !g) { toast('เลือกรายการและกลุ่ม', 'err'); return; } act('assignToGroup', { itemId: i, groupId: g }); };
@@ -3853,6 +3867,12 @@ if (typeof window !== 'undefined') {
     });
     $$('[data-fr]', v).forEach(function (b) { b.onclick = function () { act('setItemFree', { itemId: b.dataset.fr, free: b.dataset.v === '1' }); }; });
     $$('[data-rm]', v).forEach(function (b) { b.onclick = function () { act('removeFromGroup', { itemId: b.dataset.rm }); }; });
+    $$('.g-list', v).forEach(function (box) {
+      dragSort(box, '.drow-s', function (order) {
+        var g = S.M.groupsById[box.dataset.gid], ids = $$('.drow-s', box).map(function (r) { return r.dataset.id; });
+        act('saveGroup', { groupId: g.groupId, name: g.name, hoId: g.hoId, buy: g.buy, sell: g.sell, hoStock: g.ho, order: order.map(function (i) { return ids[i]; }) });
+      });
+    });
   }
 
   function openGroupModal(gid) {
@@ -3870,9 +3890,8 @@ if (typeof window !== 'undefined') {
       onMount: function (el, m) {
         var drawOrder = function () {
           var box = $('#g-order', el); if (!box) return;
-          box.innerHTML = order.map(function (id, i) { var it = S.M.itemsById[id]; return '<div class="li"><span class="grow">' + esc(it.name) + '</span><span class="small muted nowrap hm">INR ' + n0(it.main) + ' · ปลีก ' + n0(it.retail) + '</span><button class="icon-btn" data-u="' + i + '"' + (i ? '' : ' disabled') + '>' + ic('up', 'sm') + '</button><button class="icon-btn" data-d="' + i + '"' + (i < order.length - 1 ? '' : ' disabled') + '>' + ic('down', 'sm') + '</button><button class="icon-btn" data-o="' + esc(id) + '" title="เปิด">' + ic('eye', 'sm') + '</button></div>'; }).join('');
-          $$('[data-u]', box).forEach(function (b) { b.onclick = function () { var i = +b.dataset.u, t = order[i]; order[i] = order[i - 1]; order[i - 1] = t; drawOrder(); }; });
-          $$('[data-d]', box).forEach(function (b) { b.onclick = function () { var i = +b.dataset.d, t = order[i]; order[i] = order[i + 1]; order[i + 1] = t; drawOrder(); }; });
+          box.innerHTML = order.map(function (id, i) { var it = S.M.itemsById[id]; return '<div class="li drow-s">' + gripHtml() + '<span class="grow">' + esc(it.name) + '</span><span class="small muted nowrap hm">INR ' + n0(it.main) + ' · ปลีก ' + n0(it.retail) + '</span><button class="icon-btn" data-o="' + esc(id) + '" title="เปิด">' + ic('eye', 'sm') + '</button></div>'; }).join('');
+          dragSort(box, '.drow-s', function (o) { order = o.map(function (i) { return order[i]; }); drawOrder(); });
           $$('[data-o]', box).forEach(function (b) { b.onclick = function () { m.close(); openItemDetail(b.dataset.o); }; });
         };
         drawOrder();
@@ -4162,6 +4181,39 @@ if (typeof window !== 'undefined') {
       (add ? '<button type="button" class="combo-add" title="เพิ่มรายการใหม่">' + ic('plus', 'sm') + '</button>' : '') +
       '</div><input type="hidden" id="' + id + '" value="' + esc(cur ? cur.v : '') + '"><div class="combo-list hidden"></div></div>';
   }
+  /* Drag to reorder: rows (sel) inside box, dragged by their .drag-h handle; onDrop(newOrderOfOldIndexes) */
+  function dragSort(box, sel, onDrop) {
+    $$(sel, box).forEach(function (row) {
+      var h = $('.drag-h', row); if (!h) return;
+      h.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        var rows = $$(sel, box), from = rows.indexOf(row), y0 = e.clientY;
+        var rect = row.getBoundingClientRect(), mids = rows.map(function (r) { var b = r.getBoundingClientRect(); return b.top + b.height / 2; });
+        row.classList.add('dragging'); document.body.classList.add('dragging-any');
+        var to = from;
+        var move = function (ev) {
+          var dy = ev.clientY - y0; row.style.transform = 'translateY(' + dy + 'px)';
+          var c = rect.top + rect.height / 2 + dy; to = 0;
+          mids.forEach(function (m, i) { if (i !== from && c > m) to = i >= from ? i : i + 1; });
+          if (to > from) to = Math.min(to, rows.length - 1);
+          rows.forEach(function (r, i) {
+            if (i === from) return;
+            var shift = (from < to && i > from && i <= to) ? -rect.height : (from > to && i >= to && i < from) ? rect.height : 0;
+            r.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+          });
+        };
+        var up = function () {
+          document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up);
+          rows.forEach(function (r) { r.style.transform = ''; }); row.classList.remove('dragging'); document.body.classList.remove('dragging-any');
+          if (to === from) return;
+          var order = rows.map(function (r, i) { return i; }); order.splice(from, 1); order.splice(to, 0, from);
+          onDrop(order);
+        };
+        document.addEventListener('pointermove', move); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up);
+      });
+    });
+  }
+  function gripHtml() { return '<span class="drag-h" title="ลากเพื่อเรียง">' + ic('grip', 'sm') + '</span>'; }
   /* Date filter box with a From / To hint while empty (iOS shows nothing in an empty date box) */
   function dateBox(id, v, hint) { return '<span class="dfbox' + (v ? '' : ' noval') + '"><input type="date" id="' + id + '" value="' + esc(v || '') + '" title="' + hint + '"><span class="ph">' + hint + '</span></span>'; }
   document.addEventListener('input', dateEmpty, true); document.addEventListener('change', dateEmpty, true);
@@ -5323,11 +5375,73 @@ if (typeof window !== 'undefined') {
     t.style.width = widths.reduce(function (a, b) { return a + b; }, 0) + 'px';
     t.classList.add('rz-fixed');
   }
+  /* ----- Tables: drag a column header sideways to move the column (saved per table, mouse only) ----- */
+  var KEY_COLO = 'inr2_colorder';
+  function coloAll() { try { return JSON.parse(LS.get(KEY_COLO, '') || '{}'); } catch (e) { return {}; } }
+  function colLabel(th) { return th.textContent.replace(/[↑↓]/g, '').replace(/\s+/g, ' ').trim(); }
+  function colPermRows(t) {
+    var n = t._perm && t._perm.length; if (!n) return;
+    $$('tbody tr', t).forEach(function (tr) {
+      if (tr.dataset.cp || tr.cells.length !== n) return;
+      var cells = [].slice.call(tr.cells);
+      t._perm.forEach(function (k) { tr.appendChild(cells[k]); });
+      tr.dataset.cp = '1';
+    });
+  }
+  function colApply(t, ths, savedLabels) {
+    // data-oi = the column's place as the page drew it; body rows arrive in that order
+    ths.forEach(function (th, i) { if (th.dataset.oi === undefined) th.dataset.oi = i; });
+    var labels = ths.map(colLabel), pick = [];
+    (savedLabels || []).forEach(function (l) { var k = labels.indexOf(l); if (k >= 0 && pick.indexOf(k) < 0) pick.push(k); });
+    labels.forEach(function (l, k) { if (pick.indexOf(k) < 0) pick.push(k); });
+    var row = t.tHead.rows[0], out = pick.map(function (k) { return ths[k]; });
+    out.forEach(function (th) { row.appendChild(th); });
+    var perm = out.map(function (th) { return +th.dataset.oi; });
+    t._perm = perm.every(function (k, i) { return k === i; }) ? null : perm;
+    colPermRows(t);
+    return out;
+  }
+  function colDrag(t, th) {
+    th.addEventListener('pointerdown', function (e) {
+      if (e.pointerType !== 'mouse' || e.button !== 0 || e.target.closest('.col-rz')) return;
+      var x0 = e.clientX, on = false, row = th.parentNode, ths = [].slice.call(row.cells), from = ths.indexOf(th), to = from;
+      var move = function (ev) {
+        if (!on) { if (Math.abs(ev.clientX - x0) < 8) return; on = true; th.classList.add('col-moving'); document.body.classList.add('col-drag'); }
+        to = from;
+        ths.forEach(function (x, i) { var b = x.getBoundingClientRect(); if (ev.clientX >= b.left && ev.clientX < b.right) to = i; x.classList.toggle('col-target', on && i === to && i !== from); });
+      };
+      var up = function () {
+        document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', up);
+        ths.forEach(function (x) { x.classList.remove('col-target', 'col-moving'); }); document.body.classList.remove('col-drag');
+        if (!on) return;
+        var stop = function (ce) { ce.stopPropagation(); ce.preventDefault(); window.removeEventListener('click', stop, true); };
+        window.addEventListener('click', stop, true); setTimeout(function () { window.removeEventListener('click', stop, true); }, 0);
+        if (to === from) return;
+        var idx = ths.map(function (x, i) { return i; }); idx.splice(from, 1); idx.splice(to, 0, from);
+        idx.forEach(function (k) { row.appendChild(ths[k]); });
+        $$('tbody tr', t).forEach(function (tr) {
+          if (tr.cells.length !== ths.length) return;
+          if (!tr.dataset.cp && t._perm) { var c0 = [].slice.call(tr.cells); t._perm.forEach(function (k) { tr.appendChild(c0[k]); }); }
+          var cells = [].slice.call(tr.cells); idx.forEach(function (k) { tr.appendChild(cells[k]); }); tr.dataset.cp = '1';
+        });
+        var all = coloAll(); all[t.dataset.coKey] = [].slice.call(row.cells).map(colLabel); LS.set(KEY_COLO, JSON.stringify(all));
+        var w = colwAll(); delete w[t.dataset.rzKey]; LS.set(KEY_COLW, JSON.stringify(w));
+        [].slice.call(row.cells).forEach(function (x) { x.style.width = ''; }); t.style.tableLayout = ''; t.style.width = ''; t.classList.remove('rz-fixed');
+        $$('.col-rz', row).forEach(function (x) { x.remove(); });
+        tblEnhance();
+      };
+      document.addEventListener('pointermove', move); document.addEventListener('pointerup', up);
+    });
+  }
   function tblEnhance() {
-    var saved = null;
+    var saved = null, savedO = null;
     $$('table.tbl').forEach(function (t) {
       var ths = tblHeads(t); if (!ths || !ths.length) return;
-      if (ths[0].querySelector('.col-rz')) return;
+      if (ths.some(function (th) { return th.querySelector('.col-rz'); })) { colPermRows(t); return; }
+      savedO = savedO || coloAll();
+      t.dataset.coKey = t.id || (S.page + '/' + (S.sub[S.page] || '')) + ':' + ths.length;
+      ths = colApply(t, ths, savedO[t.dataset.coKey]);
+      if (ths.length > 1) ths.forEach(function (th) { if (!th.dataset.cd) { th.dataset.cd = '1'; colDrag(t, th); } });
       saved = saved || colwAll();
       var key = tblKey(t, ths);
       t.dataset.rzKey = key;

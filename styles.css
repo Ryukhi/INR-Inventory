@@ -8,7 +8,7 @@
   --th-bg: #fafafa; --hover: #f3f8f5; --seg-bg: #e9e9eb; --border-in: #d4d4d8; --sub-bg: #fbfbfb; --input-bg: #fff;
   --bar-bg: rgba(244, 244, 245, .88); --overlay: rgba(24, 24, 27, .4); --on-g: #fff;
   --toast-bg: #18181b; --toast-ink: #fff;
-  --rail: #000000; --rail-ink: #a1a1aa; --rail-hover: rgba(255, 255, 255, .08); --rail-on: rgba(55, 160, 119, .32); --rail-on-ink: #fff; --rail-line: #262626;
+  --rail: #ffffff; --rail-ink: #52525b; --rail-hover: #f4f4f5; --rail-on: #e9f6f0; --rail-on-ink: #2a8a64; --rail-line: #ededed;
   --glow: 0 0 0 transparent; --side: 84px;
   color-scheme: light;
 }
@@ -792,4 +792,36 @@ textarea.ta2 { height: 72px; min-height: 72px; resize: vertical; }
   .dfbox { width: auto; flex: 0 0 auto; }
   .dfbox input { width: auto; }
   .form-grid > label.f.half > input[type=date], .mf-form > label.f:not(.full) > input[type=date] { width: auto; }
+}
+
+/* =====================================================================
+   v4.5.0
+   ===================================================================== */
+/* Light theme: white menu rail */
+:root:not([data-theme="dark"]) .sidebar .nav button:hover { color: var(--ink); }
+/* Drag handles (settings lists, group items) */
+.drag-h { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 32px; flex: none; color: var(--muted); cursor: grab; touch-action: none; border-radius: 6px; }
+.drag-h:hover { background: var(--hover); color: var(--ink); }
+.drow-s { transition: transform .15s; }
+.drow-s.dragging { transition: none; position: relative; z-index: 5; background: var(--card); box-shadow: 0 6px 18px rgba(0, 0, 0, .14); border-radius: 8px; }
+body.dragging-any, body.dragging-any * { cursor: grabbing !important; user-select: none; }
+/* Tables: headers centred, outer columns flush with the frame, columns movable by dragging the header */
+.tbl th { text-align: center; }
+.tbl th:first-child, .tbl td:first-child { padding-left: 12px; }
+.tbl.rz-fixed { min-width: 100%; }
+.tbl th { cursor: grab; }
+body.col-drag, body.col-drag * { cursor: grabbing !important; user-select: none; }
+.tbl th.col-moving { background: var(--g-50); color: var(--g-600); }
+.tbl th.col-target { box-shadow: inset 3px 0 0 var(--g); }
+/* Computer: data panels fit their content instead of stretching across a wide screen */
+@media (min-width: 769px) {
+  .tbl-wrap { width: fit-content; max-width: 100%; }
+  table.tbl { width: auto; min-width: 100%; }
+  .card:has(> .tbl-wrap), .card:has(> div > .tbl-wrap) { width: fit-content; max-width: 100%; min-width: min(100%, 560px); }
+  .card:has(> .tbl-wrap) > .tbl-wrap, .card:has(> div > .tbl-wrap) .tbl-wrap { width: 100%; }
+  .card.recon { width: fit-content; max-width: 100%; min-width: 0; }
+  .card.recon .cat-chips { max-width: 560px; }
+  #set-body > .card { max-width: 820px; }
+  #ad-table .loc-in, #ho-table .loc-in { width: 72px; }
+  #ad-table td.name, #ho-table td.name { max-width: 300px; }
 }
