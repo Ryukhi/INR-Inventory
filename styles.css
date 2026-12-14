@@ -813,15 +813,12 @@ body.dragging-any, body.dragging-any * { cursor: grabbing !important; user-selec
 body.col-drag, body.col-drag * { cursor: grabbing !important; user-select: none; }
 .tbl th.col-moving { background: var(--g-50); color: var(--g-600); }
 .tbl th.col-target { box-shadow: inset 3px 0 0 var(--g); }
-/* Computer: data panels fit their content instead of stretching across a wide screen */
+/* v4.5.1 Computer: every panel spans the same full content width (centred page); columns share the spare width */
 @media (min-width: 769px) {
-  .tbl-wrap { width: fit-content; max-width: 100%; }
-  table.tbl { width: auto; min-width: 100%; }
-  .card:has(> .tbl-wrap), .card:has(> div > .tbl-wrap) { width: fit-content; max-width: 100%; min-width: min(100%, 560px); }
-  .card:has(> .tbl-wrap) > .tbl-wrap, .card:has(> div > .tbl-wrap) .tbl-wrap { width: 100%; }
-  .card.recon { width: fit-content; max-width: 100%; min-width: 0; }
-  .card.recon .cat-chips { max-width: 560px; }
-  #set-body > .card { max-width: 820px; }
-  #ad-table .loc-in, #ho-table .loc-in { width: 72px; }
-  #ad-table td.name, #ho-table td.name { max-width: 300px; }
+  .tbl .num, .tbl th.num { width: auto; }
+  .tbl td.num, .tbl th.num { text-align: center; }
+  .tbl td.name { max-width: 420px; }
+  #ad-table td.name, #ho-table td.name { width: 34%; }
+  #ad-table td.num, #ho-table td.num { text-align: center; }
+  #ad-table .loc-in, #ho-table .loc-in { width: 96px; text-align: center; }
 }
