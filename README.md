@@ -75,6 +75,11 @@ The passcodes are kept in the Supabase `Settings` rows and can be changed in **�
 
 ## Version history (short)
 
+- **4.7.0** (2026-12-29): company deposits (รับฝาก) are linked to cases.
+  - บันทึกเคส: a คลังสำรอง line names the deposit it comes from (chosen by the user when there are several).
+  - คลังสำรอง: used pieces go to ค้างแลก and are exchanged later, 1:1, with any item from คลัง INR or คลังปลีก. The exchanged item joins the deposit, so items left + ค้างแลก = quantity deposited.
+  - คืนบริษัท takes out what is really left; blocked while something is ค้างแลก. Editing or deleting a case adjusts its exchanges.
+  - Raw_data has a new last column, Hold Link. Paste the new Code.js into Apps Script so the Sheet backup copies it too.
 - **4.6.2** (2026-12-29): the HN box in บันทึกเคส opens the full keyboard on phones, so letters and numbers can both be typed.
 - **4.6.1** (2026-12-29): แลกกับบริษัท moved into the คลังสำรอง page (แลก button before รับฝาก, history below); the company name is optional.
 - **4.6.0** (2026-12-29):
