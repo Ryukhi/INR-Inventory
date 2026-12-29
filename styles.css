@@ -822,3 +822,42 @@ body.col-drag, body.col-drag * { cursor: grabbing !important; user-select: none;
   #ad-table td.num, #ho-table td.num { text-align: center; }
   #ad-table .loc-in, #ho-table .loc-in { width: 96px; text-align: center; }
 }
+
+/* =====================================================================
+   v4.6.0
+   ===================================================================== */
+/* Case: store picker before the quantity, store name in the cart */
+.picker .pi .pi-loc { height: 30px; width: auto; padding: 2px 6px; font-size: 12px; align-self: center; }
+.picker .pi .pi-left { align-items: center; }
+.picker .pi .pi-left b { min-width: 28px; }
+.store-tag { font-size: 12px; color: var(--g-600); font-weight: 600; flex-shrink: 0; }
+.store-tag.buf { color: var(--amber); }
+.cart-line .top .store-tag { line-height: 32px; }
+@media (max-width: 768px) {
+  .case-lines th, .case-lines td { padding-left: 5px; padding-right: 5px; font-size: 12px; }
+  .case-lines td.name { white-space: normal; max-width: 34vw; }
+  .case-lines td.name .tag { white-space: normal; overflow-wrap: anywhere; }
+}
+.d-cols .d-list { align-content: start; }
+/* HO Item ID: tap to copy */
+.ho-copy { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 0; background: none; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; font: inherit; color: inherit; cursor: pointer; font-variant-numeric: tabular-nums; }
+.ho-copy:hover { background: var(--hover); color: var(--g-600); }
+.ho-copy .ic { color: var(--muted); flex-shrink: 0; }
+/* Quota and loan editing */
+.qe-h { margin: 18px 0 8px; font-weight: 600; }
+.qe-h small { font-weight: 400; margin-left: 6px; }
+button.piece { font: inherit; font-size: 12px; background: none; padding: 0; cursor: pointer; }
+button.piece.on { background: var(--g); }
+.qe-no { width: 68px; height: 32px; padding: 2px 8px; }
+.lr-line { display: grid; grid-template-columns: 150px 80px 130px minmax(0, 1fr) 36px; gap: 8px; align-items: center; margin-bottom: 8px; }
+@media (max-width: 768px) {
+  #ho-table .ho-copy { font-size: 11px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+  #ho-table .ho-copy .ic { display: none; }
+  #ho-table td.ho-id { white-space: normal; min-width: 72px; }
+  .lr-line { grid-template-columns: minmax(0, 1.4fr) minmax(0, .7fr) minmax(0, 1.2fr) 32px; border-bottom: 1px solid var(--line-2); padding-bottom: 8px; }
+  .lr-line > input:nth-of-type(3) { grid-column: 1 / 4; grid-row: 2; }
+  .lr-line > button { grid-column: 4; grid-row: 1; }
+}
+/* คลังสำรอง: แลก + รับฝาก stay together */
+.btn-pair { display: inline-flex; gap: 8px; }
+@media (max-width: 768px) { .btn-pair { flex: 1 1 100%; } .btn-pair .btn { flex: 1 1 0; justify-content: center; } }

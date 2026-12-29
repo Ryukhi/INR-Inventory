@@ -1,4 +1,4 @@
-/* INR Stock v2 4.5.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.6.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.5.1';
+var INR_VERSION = '4.6.1';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -129,7 +129,7 @@ function fiscalYearBE_(dateStr) {
  * Stock engine (shared) — live stock is derived from the Raw_data ledger
  * ===================================================================== */
 function applyMovement_(lv, type, qty, from, to) {
-  if (type === 'Procedure Use') { lv.retail -= qty; return; }
+  if (type === 'Procedure Use') { if (from === 'Buffer') lv.buffer -= qty; else lv.retail -= qty; return; }
   if (type === 'Stock In') {
     if (from === 'Main') lv.main -= qty;
     else if (from === 'Retail') lv.retail -= qty;
@@ -298,6 +298,9 @@ function buildModel_(t) {
   };
 }
 
+/* Store a case item was taken from: Retail unless the line says Buffer */
+function useStore_(v) { return str_(v) === 'Buffer' ? 'Buffer' : 'Retail'; }
+
 /* Group cases (Procedure Use rows sharing one transaction ID) */
 function buildCases_(txns) {
   var map = {}, list = [];
@@ -312,7 +315,7 @@ function buildCases_(txns) {
       };
       list.push(c);
     }
-    if (x.itemId) c.lines.push({ itemId: x.itemId, qty: x.qty, row: x.row });
+    if (x.itemId) c.lines.push({ itemId: x.itemId, qty: x.qty, row: x.row, from: useStore_(x.from) });
   });
   list.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1); });
   return list;
@@ -788,7 +791,7 @@ var API = {
 
   /* ---------------- Cases (Procedure Use) ----------------
    * payload: { user, date, hn, disease, shift, procedures[], techs[], notes,
-   *            devices:[{itemId, qty, volumeMl}], editOf? , passcode? }
+   *            devices:[{itemId, qty, volumeMl, from:'Retail'|'Buffer'}], editOf? , passcode? }
    */
   saveCase: function (p) {
     return withLock_(function () {
@@ -805,6 +808,7 @@ var API = {
         var it = model.itemsById[str_(d.itemId)];
         if (!it) fail_('Unknown item: ' + d.itemId);
         if (!(num_(d.qty) > 0)) fail_('Quantity must be more than 0 for ' + it.name);
+        d.from = isContrast_(it.category) ? 'Retail' : useStore_(d.from);
         if (isContrast_(it.category)) {
           if (!(num_(d.volumeMl) > 0)) fail_('Enter the volume (ml) used for ' + it.name);
           contrastParts.push(it.name + ' (' + num_(d.volumeMl) + ' ml, ' + num_(d.qty) + ' btl)');
@@ -822,7 +826,7 @@ var API = {
       };
       var rows = devices.length ? devices.map(function (d) {
         var o = {}; for (var k in base) o[k] = base[k];
-        o.itemId = str_(d.itemId); o.qty = num_(d.qty);
+        o.itemId = str_(d.itemId); o.qty = num_(d.qty); o.from = d.from;
         return rawRow_(o);
       }) : [rawRow_(base)];
       quotaCheck_(devices);
@@ -1159,7 +1163,7 @@ function buildExt_(t, M) {
   });
   exchanges.forEach(function (e) {
     e.outName = nameOf(e.outId); e.inName = nameOf(e.inId);
-    var m = /^Vendor exchange: ([^—]*)(?: — (.*))?$/.exec(e.note || '');
+    var m = /^Vendor exchange:\s*([^—]*?)\s*(?:— (.*))?$/.exec(e.note || '');
     e.vendor = m ? str_(m[1]) : ''; e.remark = m ? str_(m[2]) : e.note;
   });
 
@@ -1294,7 +1298,7 @@ function quotaTrack_(base, devices) {
         if (!(n >= 1 && n <= total)) fail_('Piece ' + n + ' is out of range');
         var hist = parseJson_(r[8], []);
         if (hist.some(function (h) { return num_(h.pieceNo) === n; })) fail_('Piece ' + n + ' was already used');
-        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n });
+        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n, from: useStore_(d.from) });
         var used = {}; hist.forEach(function (h) { used[h.pieceNo] = 1; });
         var cnt = Object.keys(used).length;
         setCols_('Exchange_Quotas', i, { 5: cnt, 6: cnt >= total ? 'Completed' : 'Active', 8: JSON.stringify(hist) });
@@ -1312,7 +1316,7 @@ function quotaTrack_(base, devices) {
       var changed = false;
       for (var n = 1; n <= total && left > 0; n++) {
         if (used[n]) continue;
-        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n });
+        hist.push({ txnId: base.id, date: base.date, hn: base.hn, qty: 1, procedure: base.procedure, pieceNo: n, from: useStore_(d.from) });
         used[n] = 1; left--; changed = true;
       }
       if (changed) {
@@ -1336,20 +1340,43 @@ function quotaUntrack_(txnId) {
 }
 
 /* ---------------- Swap & Loan ---------------- */
+/* Used piece numbers as text ("1,2,5"): lets a save notice that another device changed them meanwhile */
+function quotaPieces_(hist) {
+  var o = {}; hist.forEach(function (h) { if (num_(h.pieceNo)) o[num_(h.pieceNo)] = 1; });
+  return Object.keys(o).map(Number).sort(function (a, b) { return a - b; }).join(',');
+}
 API.saveQuota = function (p) {
   return withLock_(function () {
+    if (p.id) {
+      // Items and total are fixed once created; only the note and which pieces are used can change.
+      // p.pieces: [{ pieceNo, src }]  src = the piece number a recorded use had before, 0 = used without a case
+      var i = recIdx_('Exchange_Quotas', p.id);
+      var r = Store.rows('Exchange_Quotas')[i], cols = { 7: str_(p.notes) };
+      if (Array.isArray(p.pieces)) {
+        var hist = parseJson_(r[8], []), max = num_(r[4]), seen = {}, srcSeen = {}, next = [];
+        if (str_(p.base) !== quotaPieces_(hist)) fail_('This record was changed on another device');
+        p.pieces.forEach(function (x) {
+          var n = num_(x.pieceNo), src = num_(x.src);
+          if (!(n >= 1 && n <= max && n === Math.floor(n))) fail_('Piece ' + n + ' is out of range');
+          if (seen[n] || (src && srcSeen[src])) fail_('Piece ' + n + ' was already used');
+          seen[n] = 1;
+          if (!src) { next.push({ txnId: '', date: today_(), hn: '', qty: 1, procedure: '', pieceNo: n }); return; }
+          srcSeen[src] = 1;
+          var old = hist.filter(function (h) { return num_(h.pieceNo) === src; });
+          if (!old.length) fail_('Record not found');
+          old.forEach(function (h) { var o = {}; for (var k in h) o[k] = h[k]; o.pieceNo = n; next.push(o); });
+        });
+        next.sort(function (x, y) { return x.pieceNo - y.pieceNo; });
+        cols[5] = p.pieces.length; cols[6] = p.pieces.length >= max ? 'Completed' : 'Active'; cols[8] = JSON.stringify(next);
+      }
+      setCols_('Exchange_Quotas', i, cols);
+      return ok_('Saved');
+    }
     var M = currentModel_();
     var phys = str_(p.physId), sub = str_(p.subId), total = num_(p.total);
     if (!M.itemsById[phys]) fail_('Choose the item actually used');
     if (!M.itemsById[sub]) fail_('Choose the substituted item');
     if (!(total > 0)) fail_('Quota must be more than 0');
-    if (p.id) {
-      var i = recIdx_('Exchange_Quotas', p.id);
-      var r = Store.rows('Exchange_Quotas')[i];
-      var used = num_(r[5]);
-      setCols_('Exchange_Quotas', i, { 2: phys, 3: sub, 4: total, 6: used >= total ? 'Completed' : 'Active', 7: str_(p.notes) });
-      return ok_('Saved');
-    }
     var id = newRecId_('Exchange_Quotas', 'EXQ-' + stamp12_());
     Store.append('Exchange_Quotas', [[id, today_(), phys, sub, total, 0, 'Active', str_(p.notes), '[]', '']]);
     return ok_('Saved');
@@ -1424,7 +1451,6 @@ API.vendorExchange = function (p) {
     if (!out) fail_('Choose the item sent to the vendor');
     if (!inn) fail_('Choose the item received from the vendor');
     if (!(num_(p.outQty) > 0) || !(num_(p.inQty) > 0)) fail_('Quantity must be more than 0');
-    if (!str_(p.vendor)) fail_('Vendor is required');
     var outLoc = LOCATIONS.indexOf(p.outLocation) >= 0 ? p.outLocation : 'Buffer';
     var inLoc = LOCATIONS.indexOf(p.inLocation) >= 0 ? p.inLocation : 'Main';
     var id = newRawId_('EXC');
@@ -1438,28 +1464,82 @@ API.vendorExchange = function (p) {
   });
 };
 
+/* Checks the loan form and returns its clean values */
+function loanValues_(p) {
+  requireUser_(p);
+  var M = currentModel_(), v = {};
+  v.dept = str_(p.dept); v.scope = p.scope === 'External' ? 'External' : 'Internal'; v.docNo = str_(p.docNo);
+  if (!v.dept) fail_('Department is required');
+  if (v.scope === 'External' && !v.docNo) fail_('Document number is required for external loans');
+  v.dir = p.direction === LOAN_IN ? LOAN_IN : LOAN_OUT;
+  v.loc = LOCATIONS.indexOf(p.location) >= 0 ? p.location : 'Track Only';
+  var it = M.itemsById[str_(p.itemId)];
+  v.itemId = it ? it.itemId : ''; v.itemName = it ? it.name : str_(p.itemName);
+  if (!v.itemName) fail_('Choose an item');
+  if (!it && v.loc !== 'Track Only') fail_('Items not in stock can only be tracked (Track Only)');
+  v.qty = num_(p.qty);
+  if (!(v.qty > 0)) fail_('Quantity must be more than 0');
+  v.date = normDate_(p.date) || today_();
+  v.notes = str_(p.notes);
+  return v;
+}
+/* Stock movement of a loan (h = null) or of one of its returns (h = { date, qty, returnedBy }) */
+function loanMove_(id, v, h, user) {
+  var isIn = (v.dir === LOAN_IN) !== !!h, type = isIn ? 'Stock In' : 'Stock Out';
+  Store.append('Raw_data', [rawRow_({ date: h ? h.date : v.date, id: newTxnId_(type), type: type, itemId: v.itemId, qty: h ? h.qty : v.qty, from: isIn ? '' : v.loc, to: isIn ? v.loc : '', tech: user, note: (h ? 'Loan return [' : 'Loan [') + id + '] ' + v.dept })]);
+}
 API.saveLoan = function (p) {
   return withLock_(function () {
-    requireUser_(p);
-    var M = currentModel_();
-    var dept = str_(p.dept), scope = p.scope === 'External' ? 'External' : 'Internal';
-    if (!dept) fail_('Department is required');
-    if (scope === 'External' && !str_(p.docNo)) fail_('Document number is required for external loans');
-    var dir = p.direction === LOAN_IN ? LOAN_IN : LOAN_OUT;
-    var loc = LOCATIONS.indexOf(p.location) >= 0 ? p.location : 'Track Only';
-    var it = M.itemsById[str_(p.itemId)];
-    var itemName = it ? it.name : str_(p.itemName);
-    if (!itemName) fail_('Choose an item');
-    if (!it && loc !== 'Track Only') fail_('Items not in stock can only be tracked (Track Only)');
-    var qty = num_(p.qty);
-    if (!(qty > 0)) fail_('Quantity must be more than 0');
-    var date = normDate_(p.date) || today_();
+    var v = loanValues_(p);
     var id = newRecId_('Loans_Transfers', 'LN-' + stamp12_());
-    Store.append('Loans_Transfers', [[id, date, scope, dir, dept, str_(p.docNo), it ? it.itemId : '', itemName, qty, 0, 'Pending', str_(p.notes), '[]', p.user, loc, '']]);
-    if (loc !== 'Track Only') {
-      var type = dir === LOAN_IN ? 'Stock In' : 'Stock Out';
-      Store.append('Raw_data', [rawRow_({ date: date, id: newTxnId_(type), type: type, itemId: it.itemId, qty: qty, from: dir === LOAN_IN ? '' : loc, to: dir === LOAN_IN ? loc : '', tech: p.user, note: 'Loan [' + id + '] ' + dept })]);
+    Store.append('Loans_Transfers', [[id, v.date, v.scope, v.dir, v.dept, v.docNo, v.itemId, v.itemName, v.qty, 0, 'Pending', v.notes, '[]', p.user, v.loc, '']]);
+    if (v.loc !== 'Track Only') loanMove_(id, v, null, p.user);
+    return ok_('Saved');
+  });
+};
+/* Edit a loan and its returns. payload: saveLoan fields + { id, returns:[{date, qty, returnedBy, notes}], base }
+ * base = the return history the form was opened with. The old stock movements are replaced by new ones. */
+API.updateLoan = function (p) {
+  return withLock_(function () {
+    var i = recIdx_('Loans_Transfers', p.id);
+    var r = Store.rows('Loans_Transfers')[i], id = str_(r[0]);
+    if (isDeleted_(r[15])) fail_('Record not found');
+    var oldHist = parseJson_(r[12], []);
+    if (str_(p.base) !== JSON.stringify(oldHist)) fail_('This record was changed on another device');
+    var v = loanValues_(p), ret = 0;
+    var hist = (p.returns || []).map(function (h) {
+      var o = { date: normDate_(h.date), qty: num_(h.qty), returnedBy: str_(h.returnedBy), notes: str_(h.notes) };
+      if (!o.date) fail_('Date is required');
+      if (!(o.qty > 0)) fail_('Quantity must be more than 0');
+      ret += o.qty;
+      return o;
+    });
+    if (hist.length < oldHist.length) checkPasscode_('delete_swap', p.passcode);
+    if (ret > v.qty) fail_('Returned quantity is more than the loan quantity');
+    var key = function (d, dir, dept, item, qty, loc, tech, hs) {
+      return JSON.stringify([d, dir, dept, item, qty, loc, tech, hs.map(function (h) { return [normDate_(h.date), num_(h.qty), str_(h.returnedBy)]; })]);
+    };
+    var oldLoc = LOCATIONS.indexOf(str_(r[14])) >= 0 ? str_(r[14]) : 'Track Only';
+    if (key(normDate_(r[1]), str_(r[3]), str_(r[4]), str_(r[6]), num_(r[8]), oldLoc, str_(r[13]), oldHist) !== key(v.date, v.dir, v.dept, v.itemId, v.qty, v.loc, str_(p.user), hist)) {
+      if (oldLoc !== 'Track Only' && str_(r[6])) {
+        var olds = [];
+        Store.rows('Raw_data').forEach(function (x, k) {
+          var note = str_(x[12]);
+          if (isDeleted_(x[14]) || (note.indexOf('Loan [' + id + ']') !== 0 && note.indexOf('Loan return [' + id + ']') !== 0)) return;
+          var y = x.slice(); y[14] = 'DELETED'; olds.push([k, y]);
+        });
+        if (olds.length !== oldHist.length + 1) fail_('Stock movements of this loan do not match its history');
+        olds.forEach(function (o) { Store.update('Raw_data', o[0], o[1]); });
+      }
+      if (v.loc !== 'Track Only') {
+        loanMove_(id, v, null, p.user);
+        hist.forEach(function (h) { loanMove_(id, v, h, h.returnedBy || p.user); });
+      }
     }
+    setCols_('Loans_Transfers', i, {
+      1: v.date, 2: v.scope, 3: v.dir, 4: v.dept, 5: v.docNo, 6: v.itemId, 7: v.itemName, 8: v.qty, 9: ret,
+      10: ret <= 0 ? 'Pending' : (ret >= v.qty ? 'Fully Returned' : 'Partial'), 11: v.notes, 12: JSON.stringify(hist), 13: str_(p.user), 14: v.loc
+    });
     return ok_('Saved');
   });
 };
@@ -2338,6 +2418,7 @@ if (typeof window !== 'undefined') {
     cart: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.4a1 1 0 0 0 1 .8h9.6a1 1 0 0 0 1-.8L21 7H6"/>',
     truck: '<path d="M2 6h12v10H2zM14 10h4l3 3v3h-7"/><circle cx="6" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
     repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V5a1 1 0 0 1 1-1h10v1"/>',
     eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'
   };
   function ic(name, cls) { return '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (IC[name] || '') + '</svg>'; }
@@ -2354,11 +2435,11 @@ if (typeof window !== 'undefined') {
   var GROUPS = {
     cases: [['new', 'บันทึกเคส', 'casePlus', 'pCase'], ['history', 'ประวัติเคส', 'history', 'pHistory']],
     recon: [['count', 'INR Stock', 'count', 'pCount'], ['ho', 'HO Stock', 'building', 'pHo']],
-    swap: [['quota', 'ของทดแทน', 'repeat', 'pQuota'], ['buffer', 'คลังสำรอง', 'archive', 'pBuffer'], ['vexchange', 'แลกกับบริษัท', 'swap', 'pVExchange'], ['loans', 'ยืม / ให้ยืม', 'users', 'pLoans']],
+    swap: [['quota', 'ของทดแทน', 'repeat', 'pQuota'], ['buffer', 'คลังสำรอง', 'archive', 'pBuffer'], ['loans', 'ยืม / ให้ยืม', 'users', 'pLoans']],
     proc: [['ebidding', 'E-Bidding', 'list', 'pPlan'], ['contract', 'สัญญา', 'file', 'pPlan'], ['po', 'PO', 'file', 'pOrders'], ['sp', 'ซื้อเฉพาะ', 'cart', 'pOrders'], ['receiving', 'รับของ', 'truck', 'pReceiving']]
   };
   // Old page ids → [group, sub]
-  var ALIAS = { 'case': ['cases', 'new'], history: ['cases', 'history'], count: ['recon', 'count'], ho: ['recon', 'ho'], movements: ['move', ''], quota: ['swap', 'quota'], buffer: ['swap', 'buffer'], vexchange: ['swap', 'vexchange'], loans: ['swap', 'loans'], receiving: ['proc', 'receiving'] };
+  var ALIAS = { 'case': ['cases', 'new'], history: ['cases', 'history'], count: ['recon', 'count'], ho: ['recon', 'ho'], movements: ['move', ''], quota: ['swap', 'quota'], buffer: ['swap', 'buffer'], vexchange: ['swap', 'buffer'], loans: ['swap', 'loans'], receiving: ['proc', 'receiving'] };
   var BNAV = [['home', 'หน้าแรก', 'home'], ['case', 'บันทึกเคส', 'casePlus'], ['stock', 'คลังเวชภัณฑ์', 'box'], ['move', 'รับ/จ่าย/โอน', 'swap'], ['more', 'เมนู', 'menu']];
 
   /* ---------------- Labels ---------------- */
@@ -2545,6 +2626,8 @@ if (typeof window !== 'undefined') {
     [/^Choose the item sent to the vendor$/, 'เลือกรายการที่ส่งออก'], [/^Choose the item received from the vendor$/, 'เลือกรายการที่รับเข้า'],
     [/^Department is required$/, 'กรุณากรอกหน่วยงาน'], [/^Document number is required for external loans$/, 'ยืมภายนอกต้องมีเลขที่เอกสาร'],
     [/^Items not in stock can only be tracked \(Track Only\)$/, 'รายการที่ไม่มีในคลังเลือกได้เฉพาะ "ไม่กระทบสต็อก"'], [/^Only (\d+) left to return$/, 'คืนได้อีก $1 เท่านั้น'],
+    [/^This record was changed on another device$/, 'รายการนี้ถูกแก้จากเครื่องอื่น ปิดแล้วเปิดใหม่'], [/^Returned quantity is more than the loan quantity$/, 'จำนวนที่คืนรวมมากกว่าจำนวนที่ยืม'],
+    [/^Stock movements of this loan do not match its history$/, 'ประวัติสต็อกของรายการยืมนี้ไม่ครบ แก้ได้เฉพาะเลขที่เอกสารและหมายเหตุ'],
     [/^Hospital asset code is required$/, 'กรุณากรอกเลขครุภัณฑ์'], [/^Asset name is required$/, 'กรุณากรอกชื่อครุภัณฑ์'], [/^Room is required$/, 'กรุณากรอกห้อง'],
     [/^Date is required$/, 'กรุณากรอกวันที่'], [/^Type is required$/, 'กรุณาเลือกประเภท'], [/^Damage date is required$/, 'กรุณากรอกวันที่'], [/^Cause is required$/, 'กรุณากรอกสาเหตุ'],
     [/^Only images or PDF files$/, 'รองรับเฉพาะรูปหรือ PDF'], [/^File is larger than 10 MB$/, 'ไฟล์ใหญ่เกิน 10 MB'],
@@ -2694,7 +2777,7 @@ if (typeof window !== 'undefined') {
     var v = $('#view');
     var FN = {
       home: pHome, pCase: pCase, pHistory: pHistory, stock: pStock, move: pMove, pCount: pCount, pHo: pHo, reports: pReports, settings: pSettings,
-      pQuota: pQuota, pBuffer: pBuffer, pVExchange: pVExchange, pLoans: pLoans, pPlan: pPlan, pOrders: pOrders, pReceiving: pReceiving, assets: pAssets
+      pQuota: pQuota, pBuffer: pBuffer, pLoans: pLoans, pPlan: pPlan, pOrders: pOrders, pReceiving: pReceiving, assets: pAssets
     };
     var g = GROUPS[S.page], st = $('#subtabs');
     st.innerHTML = '';
@@ -3044,6 +3127,27 @@ if (typeof window !== 'undefined') {
   }
 
   /* ----- Item detail / form ----- */
+  /* Every calculated stock figure. s = item or its group (HO, จุดสั่งซื้อ … belong to the group), it = the item itself */
+  function statPairs(s, it, tag) {
+    return [['ผลต่าง HO' + tag, it.free ? '—' : '<span class="' + (s.diff < 0 ? 'neg' : '') + '">' + n0(s.diff) + '</span>'], ['ตรวจ HO ล่าสุด' + tag, esc(fmtDate(s.hoChecked)) || '—'],
+      ['ขั้นต่ำ', n0(it.safety)], ['จุดสั่งซื้อ' + tag, n0(s.buyPoint)], ['ประมาณการ', n0(it.orderEst)],
+      ['สต็อก/เดือน' + tag, String(Math.round((s.perMonth || 0) * 10) / 10)], ['% เกิน' + tag, pct(s.exceed)]];
+  }
+  /* HO Item ID that copies itself when tapped */
+  function hoCopy(id) { return id ? '<button type="button" class="ho-copy" data-copy="' + esc(id) + '" title="แตะเพื่อคัดลอก"><span>' + esc(id) + '</span>' + ic('copy', 'sm') + '</button>' : ''; }
+  function copyText(t) {
+    var old = function () {
+      var a = document.createElement('textarea'); a.value = t; a.setAttribute('readonly', ''); a.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(a); a.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) { }
+      a.remove(); return ok;
+    };
+    return navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(t).then(function () { return true; }, old) : Promise.resolve(old());
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-copy]'); if (!b) return;
+    copyText(b.dataset.copy).then(function (ok) { toast(ok ? 'คัดลอก ' + b.dataset.copy + ' แล้ว' : 'คัดลอกไม่สำเร็จ', ok ? 'ok' : 'err'); });
+  });
   function openItemDetail(itemId) {
     var it = S.M.itemsById[itemId];
     if (!it) return;
@@ -3053,8 +3157,8 @@ if (typeof window !== 'undefined') {
     var m = openModal({
       title: esc(it.name), size: 'wide', noFocus: true,
       body: '<div class="d-kpis k3">' + [['คลัง INR', it.main], ['คลังปลีก', it.retail], ['คลังสำรอง', it.buffer], ['รวม', it.total], ['ยอด HO' + (g ? ' (กลุ่ม)' : ''), g ? g.ho : it.ho]].map(function (k) { return '<div><small>' + k[0] + '</small><b class="' + (k[1] < 0 ? 'neg' : '') + '">' + n0(k[1]) + '</b></div>'; }).join('') + '</div>' +
-        '<div class="d-cols">' + dl([['HO Item ID', esc(it.hoId || '—')], ['หมวด', esc(it.category || '—')], ['บริษัท', esc(it.company || '—')], ['หมายเหตุ', esc(it.notes || '—')]]) +
-        dl([['กลุ่ม', g ? esc(g.name) : '—'], ['ราคาซื้อ / ขาย', money(it.buy) + ' / ' + money(it.sell)], ['ขั้นต่ำ', n0(it.safety)]]) + '</div>' +
+        '<div class="d-cols">' + dl([['Item ID', esc(it.itemId)], ['HO Item ID', hoCopy(it.hoId) || '—'], ['หมวด', esc(it.category || '—')], ['บริษัท', esc(it.company || '—')], ['กลุ่ม', g ? esc(g.name) : '—'], ['ราคาซื้อ', money(it.buy)], ['ราคาขาย', money(it.sell)], ['หมายเหตุ', esc(it.notes || '—')]]) +
+        dl(statPairs(g || it, it, g ? ' (กลุ่ม)' : '')) + '</div>' +
         '<div class="f-label" style="margin:18px 0 8px;font-weight:600">ความเคลื่อนไหวล่าสุด</div>' +
         '<div class="tbl-wrap" style="max-height:280px"><table class="tbl"><thead><tr><th class="fit">วันที่</th><th class="fit">ประเภท</th><th class="num">จำนวน</th><th class="hm">คลัง</th><th class="hm fit">ผู้บันทึก</th><th>หมายเหตุ</th></tr></thead><tbody>' +
         (moves.length ? moves.map(function (x) { return '<tr><td class="fit">' + esc(fmtDate(x.date)) + '</td><td class="fit">' + esc(typeName(x)) + '</td>' + numTd(x.qty) + '<td class="hm small">' + esc(x.from ? locName(x.from) : '') + (x.to ? ' → ' + esc(locName(x.to)) : '') + '</td><td class="hm fit">' + esc(x.tech) + '</td><td class="small">' + esc(x.hn ? 'HN ' + x.hn : x.note) + '</td></tr>'; }).join('') : '<tr><td colspan="6">' + emptyHtml('ยังไม่มีความเคลื่อนไหว') + '</td></tr>') +
@@ -3245,7 +3349,7 @@ if (typeof window !== 'undefined') {
     v.innerHTML = '<div class="card recon">' +
       '<div class="toolbar one-row staff-row">' + staffInline('ho-user') + searchBox('ho-q', '', 'ค้นหารายการ / HO ID') + '</div>' + catChips('ho-cats', '') +
       '<div class="form-grid"><label class="f full"><span>หมายเหตุ</span><input id="ho-note"></label></div>' +
-      '<div class="tbl-wrap mt" style="max-height:62vh"><table class="tbl" id="ho-table"><thead><tr><th class="name">รายการ / กลุ่ม</th><th class="num">ยอดรวม</th><th class="num">HO เดิม</th><th class="num">HO ใหม่</th><th class="fit">ตรวจล่าสุด</th></tr></thead><tbody id="ho-body"></tbody></table></div>' +
+      '<div class="tbl-wrap mt" style="max-height:62vh"><table class="tbl" id="ho-table"><thead><tr><th class="name">รายการ / กลุ่ม</th><th class="fit">HO Item ID</th><th class="num">ยอดรวม</th><th class="num">HO เดิม</th><th class="num">HO ใหม่</th><th class="fit">ตรวจล่าสุด</th></tr></thead><tbody id="ho-body"></tbody></table></div>' +
       '<div class="row mt"><span class="spacer"></span><button class="btn primary" id="ho-save">' + ic('check', 'sm') + 'บันทึก</button></div></div>';
     var draw = function () {
       var rows = stockRows().filter(function (r) { return !r.free && (!cat || r.category === cat) && (!q || (r.name + ' ' + (r.hoId || '')).toLowerCase().indexOf(q) >= 0); });
@@ -3253,8 +3357,8 @@ if (typeof window !== 'undefined') {
       rows.sort(function (a, b) { return (ci(a.category) - ci(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); });
       $('#ho-body').innerHTML = rows.map(function (r) {
         var id = r.isGroup ? r.g.groupId : r.itemId;
-        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num">' + n0(r.ho) + '</td><td class="num"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
-      }).join('') || '<tr><td colspan="5">' + emptyHtml('ไม่พบรายการ', 'search') + '</td></tr>';
+        return '<tr><td class="name">' + esc(r.name) + (r.isGroup ? ' <span class="tag">กลุ่ม</span>' : '') + '</td><td class="ho-id">' + (hoCopy(r.hoId) || '—') + '</td>' + numTd(r.total).replace('<td ', '<td data-l="ยอดรวม" ') + '<td class="num">' + n0(r.ho) + '</td><td class="num"><input type="number" class="ho-in loc-in" data-id="' + esc(id) + '" value="' + esc(S.hoVals[id] === undefined ? '' : S.hoVals[id]) + '"></td><td class="fit small muted">' + esc(fmtDate(r.hoChecked)) + '</td></tr>';
+      }).join('') || '<tr><td colspan="6">' + emptyHtml('ไม่พบรายการ', 'search') + '</td></tr>';
       $$('.ho-in').forEach(function (i) { i.oninput = function () { S.hoVals[i.dataset.id] = i.value; }; });
     };
     $('#ho-q').oninput = debounce(function (e) { q = e.target.value.toLowerCase(); draw(); }, 150);
@@ -3349,23 +3453,35 @@ if (typeof window !== 'undefined') {
     $('#cf-dis').onchange = function (e) { d.disease = e.target.value; };
     $('#cf-shift').onchange = function (e) { d.shift = e.target.value; };
     $('#cf-notes').oninput = function (e) { d.notes = e.target.value; };
-    var pq = '', pcat = '';
+    var pq = '', pcat = '', pickLoc = {};
+    var locOf = function (i) { return INR.isContrast(i.category) ? 'Retail' : pickLoc[i.itemId] || (i.consignmentOnly ? 'Buffer' : 'Retail'); };
     var drawPicker = function () {
       var list = S.M.items.filter(function (i) {
-        if (i.consignmentOnly && !pq) return false;
         if (pcat && i.category !== pcat) return false;
         return !pq || (i.name + ' ' + i.hoId + ' ' + i.company).toLowerCase().indexOf(pq) >= 0;
       });
       var cats = S.M.lists.categories, catIdx = function (c) { var k = cats.indexOf(c); return k < 0 ? cats.length : k; };
       list.sort(function (a, b) { return (catIdx(a.category) - catIdx(b.category)) || String(a.category || '').localeCompare(String(b.category || ''), 'th') || String(a.name).localeCompare(String(b.name), 'th', { numeric: true, sensitivity: 'base' }); });
       var lastCat = null, open = false;
+      var leftHtml = function (i) {
+        var l = locOf(i), n = i[l.toLowerCase()];
+        return '<span class="pi-left nowrap' + (n <= 0 ? ' neg' : '') + '">' + (INR.isContrast(i.category) ? '<small>คลังปลีก</small>' : '<select class="pi-loc" aria-label="คลัง">' + options(USE_LOCS.map(function (k) { return { v: k, l: locName(k) }; }), l) + '</select>') + '<b>' + n0(n) + '</b></span>';
+      };
       $('#cf-picker').innerHTML = list.map(function (i) {
         var head = '';
         if (!pcat && i.category !== lastCat) { lastCat = i.category; head = (open ? '</div>' : '') + '<div class="pi-grp"><div class="pi-cat">' + esc(i.category || 'ไม่ระบุหมวด') + '</div>'; open = true; }
         var subs = caseQuotas(i.itemId).map(function (q2) { return '<span class="tag amber">' + ic('repeat', 'sm') + 'ทดแทน ' + esc(q2.subName) + ' · เหลือ ' + freePieces(q2).length + '/' + q2.total + '</span>'; }).join('');
-        return head + '<div class="pi" data-id="' + esc(i.itemId) + '"><span class="grow"><span class="pi-t">' + esc(i.name) + '</span>' + (subs ? '<span class="pi-sub">' + subs + '</span>' : '') + '</span><span class="pi-left nowrap' + (i.retail <= 0 ? ' neg' : '') + '"><small>คลังปลีก</small><b>' + n0(i.retail) + '</b></span><span class="add">' + ic('plus') + '</span></div>';
+        return head + '<div class="pi" data-id="' + esc(i.itemId) + '"><span class="grow"><span class="pi-t">' + esc(i.name) + '</span>' + (subs ? '<span class="pi-sub">' + subs + '</span>' : '') + '</span>' + leftHtml(i) + '<span class="add">' + ic('plus') + '</span></div>';
       }).join('') + (open ? '</div>' : '') || emptyHtml('ไม่พบรายการ', 'search');
-      $$('.pi', $('#cf-picker')).forEach(function (p) { p.onclick = function () { addToCart(p.dataset.id); }; });
+      $$('.pi', $('#cf-picker')).forEach(function (p) { 
+        var it = S.M.itemsById[p.dataset.id], s2 = $('.pi-loc', p);
+        p.onclick = function (e) { if (!e.target.closest('.pi-loc')) addToCart(it.itemId, locOf(it)); };
+        if (s2) s2.onchange = function () {
+          var n = it[s2.value.toLowerCase()];
+          pickLoc[it.itemId] = s2.value;
+          $('.pi-left b', p).textContent = n0(n); $('.pi-left', p).classList.toggle('neg', n <= 0);
+        };
+      });
     };
     $('#cf-q').oninput = debounce(function (e) { pq = e.target.value.toLowerCase(); drawPicker(); }, 150);
     $('#cf-cat').onchange = function (e) { pcat = e.target.value; drawPicker(); };
@@ -3375,6 +3491,8 @@ if (typeof window !== 'undefined') {
     drawPicker();
     drawCart();
   }
+  var USE_LOCS = ['Retail', 'Buffer'];
+  function storeTag(l) { return '<span class="store-tag nowrap' + (l === 'Buffer' ? ' buf' : '') + '">' + locName(l) + '</span>'; }
   function resetCase() { S.cart = []; S.caseDraft = null; S.editingCase = null; render(); }
 
   /* ----- substitution quota pieces for the case form ----- */
@@ -3408,9 +3526,10 @@ if (typeof window !== 'undefined') {
     var a = k.split('|'), q = S.X.quotas.filter(function (x) { return x.id === a[0]; })[0];
     return q ? 'แทน ' + q.subName + ' #' + a[1] : '';
   }
-  function addToCart(id) {
-    var ex = S.cart.filter(function (c) { return c.itemId === id; })[0];
-    if (ex) ex.qty = Number(ex.qty) + 1; else S.cart.push({ itemId: id, qty: 1, volumeMl: '' });
+  /* The same item can be on two lines when they come from different stores */
+  function addToCart(id, from) {
+    var ex = S.cart.filter(function (c) { return c.itemId === id && c.from === from; })[0];
+    if (ex) ex.qty = Number(ex.qty) + 1; else S.cart.push({ itemId: id, qty: 1, volumeMl: '', from: from });
     drawCart();
     if (window.innerWidth <= 1100) toast('เพิ่ม ' + itemName(id), 'ok');
   }
@@ -3429,8 +3548,8 @@ if (typeof window !== 'undefined') {
         });
         return '<label class="row small">' + ic('repeat', 'sm') + '<span class="nowrap">' + (c.pieces.length > 1 ? 'ชิ้น ' + (u + 1) : 'ทดแทน') + '</span><select data-pc="' + i + '|' + u + '">' + options(opts, k) + '</select></label>';
       }).join('') + '</div>' : '';
-      return '<div class="cart-line"><div class="top"><span class="grow">' + esc(it.name) + (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + pieceSel + '</span>' + (INR.isContrast(it.category) ? '<label class="ml-in" title="ปริมาณ (ml)"><input type="number" min="0" placeholder="ml *" data-ml="' + i + '" value="' + esc(c.volumeMl) + '"></label>' : '') + '<span class="qty"><button data-minus="' + i + '">−</button><input type="number" min="1" data-q="' + i + '" value="' + esc(c.qty) + '"><button data-plus="' + i + '">+</button></span><button class="icon-btn danger" data-rm="' + i + '">' + ic('x', 'sm') + '</button></div>' +
-        '</div>';
+      return '<div class="cart-line"><div class="top"><span class="grow">' + esc(it.name) + '</span>' + (INR.isContrast(it.category) ? '<label class="ml-in" title="ปริมาณ (ml)"><input type="number" min="0" placeholder="ml *" data-ml="' + i + '" value="' + esc(c.volumeMl) + '"></label>' : storeTag(c.from)) + '<span class="qty"><button data-minus="' + i + '">−</button><input type="number" min="1" data-q="' + i + '" value="' + esc(c.qty) + '"><button data-plus="' + i + '">+</button></span><button class="icon-btn danger" data-rm="' + i + '">' + ic('x', 'sm') + '</button></div>' +
+        (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + pieceSel + '</div>';
     }).join('') || emptyHtml('ยังไม่ได้เลือกอุปกรณ์', 'box');
     $$('[data-minus]', el).forEach(function (b) { b.onclick = function () { var c = S.cart[+b.dataset.minus]; c.qty = Math.max(1, Number(c.qty) - 1); drawCart(); }; });
     $$('[data-plus]', el).forEach(function (b) { b.onclick = function () { var c = S.cart[+b.dataset.plus]; c.qty = Number(c.qty) + 1; drawCart(); }; });
@@ -3450,8 +3569,8 @@ if (typeof window !== 'undefined') {
     if (S.cart.some(function (c) { var it = S.M.itemsById[c.itemId]; return it && INR.isContrast(it.category) && !(Number(c.volumeMl) > 0); })) { toast('กรอกปริมาณ (ml) ของสารทึบรังสี', 'err'); return; }
     var steps = Promise.resolve(true);
     if (!S.cart.length) steps = steps.then(function () { return confirmBox('บันทึกเคสโดยไม่มีอุปกรณ์?'); });
-    var neg = S.cart.filter(function (c) { var it = S.M.itemsById[c.itemId]; return it && it.retail - Number(c.qty) < 0; });
-    if (neg.length) steps = steps.then(function (ok) { return ok && confirmBox('คลังปลีกจะติดลบ:\n' + neg.map(function (c) { return '• ' + itemName(c.itemId); }).join('\n')); });
+    var neg = S.cart.filter(function (c) { var it = S.M.itemsById[c.itemId]; return it && it[c.from.toLowerCase()] - Number(c.qty) < 0; });
+    if (neg.length) steps = steps.then(function (ok) { return ok && confirmBox('ยอดคลังจะติดลบ:\n' + neg.map(function (c) { return '• ' + itemName(c.itemId) + ' (' + locName(c.from) + ')'; }).join('\n')); });
     var passcode = null;
     if (S.editingCase) steps = steps.then(function (ok) { return ok && askPasscode('รหัสแก้ไขเคส').then(function (p) { passcode = p; return !!p; }); });
     steps.then(function (ok) {
@@ -3461,7 +3580,7 @@ if (typeof window !== 'undefined') {
       act('saveCase', {
         date: d.date, hn: d.hn.trim(), disease: d.disease, shift: d.shift, procedures: d.procedures, techs: d.techs, notes: d.notes,
         devices: S.cart.map(function (c) {
-          var o = { itemId: c.itemId, qty: Number(c.qty), volumeMl: Number(c.volumeMl) || 0 };
+          var o = { itemId: c.itemId, from: c.from, qty: Number(c.qty), volumeMl: Number(c.volumeMl) || 0 };
           if (c.pieces) o.pieces = c.pieces.filter(Boolean).map(function (k) { var a = k.split('|'); return { quotaId: a[0], pieceNo: Number(a[1]) }; });
           return o;
         }),
@@ -3490,7 +3609,7 @@ if (typeof window !== 'undefined') {
         return !q || [c.hn, c.disease, c.procedure, c.tech, c.shift, c.note, c.id].join(' ').toLowerCase().indexOf(q) >= 0;
       });
     };
-    var devText = function (c) { return c.lines.map(function (l) { return itemName(l.itemId) + ' ×' + l.qty; }).join(', '); };
+    var devText = function (c) { return c.lines.map(function (l) { return itemName(l.itemId) + (l.from === 'Buffer' ? ' (คลังสำรอง)' : '') + ' ×' + l.qty; }).join(', '); };
     var draw = function () {
       var list = filtered(), shown = list.slice(0, S.f.histLimit), t = $('#ch-table');
       t.innerHTML = '<thead><tr><th class="fit">วันที่</th><th class="fit">HN</th><th class="hm">การวินิจฉัย</th><th>หัตถการ</th><th class="fit hm">เวร</th><th class="hm">ผู้ปฏิบัติงาน</th><th class="num">อุปกรณ์</th></tr></thead><tbody>' +
@@ -3512,9 +3631,9 @@ if (typeof window !== 'undefined') {
     draw();
   }
 
-  function casePieces(txnId, itemId) {
+  function casePieces(txnId, itemId, from) {
     var o = [];
-    S.X.quotas.forEach(function (q) { if (q.physId !== itemId) return; q.history.forEach(function (h) { if (h.txnId === txnId) o.push(q.id + '|' + h.pieceNo); }); });
+    S.X.quotas.forEach(function (q) { if (q.physId !== itemId) return; q.history.forEach(function (h) { if (h.txnId === txnId && (h.from || 'Retail') === from) o.push(q.id + '|' + h.pieceNo); }); });
     return o;
   }
   function openCase(id) {
@@ -3526,22 +3645,23 @@ if (typeof window !== 'undefined') {
       title: 'HN ' + esc(c.hn) + ' · ' + esc(fmtDate(c.date)), size: 'wide', noFocus: true,
       body: '<div class="kv">' + kv('การวินิจฉัย', esc(c.disease)) + kv('หัตถการ', esc(c.procedure)) + kv('เวร', esc(c.shift)) + kv('ผู้ปฏิบัติงาน', esc(c.tech)) +
         (c.note ? kv('หมายเหตุ', esc(c.note)) : '') + (c.contrast ? kv('สารทึบรังสี', esc(c.contrast)) : '') + kv('เลขที่', '<span class="small">' + esc(c.id) + '</span>') + '</div>' +
-        '<div class="tbl-wrap mt"><table class="tbl"><thead><tr><th class="name">อุปกรณ์</th><th class="num">จำนวน</th><th class="num">ราคาขาย</th><th class="num">รวม</th></tr></thead><tbody>' +
-        (c.lines.length ? c.lines.map(function (l) { var it = S.M.itemsById[l.itemId] || { sell: 0 }; total += it.sell * l.qty; return '<tr><td class="name">' + esc(itemName(l.itemId)) + casePieces(c.id, l.itemId).map(function (k) { return ' <span class="tag amber nowrap">' + esc(pieceLabel(k)) + '</span>'; }).join('') + '</td><td class="num">' + n0(l.qty) + '</td><td class="num">' + money(it.sell) + '</td><td class="num">' + money(it.sell * l.qty) + '</td></tr>'; }).join('') : '<tr><td colspan="4">' + emptyHtml('ไม่มีอุปกรณ์') + '</td></tr>') +
-        '</tbody>' + (c.lines.length ? '<tfoot><tr><td colspan="3">รวม</td><td class="num">' + money(total) + '</td></tr></tfoot>' : '') + '</table></div>',
+        '<div class="tbl-wrap mt"><table class="tbl case-lines"><thead><tr><th class="name">อุปกรณ์</th><th class="fit">คลัง</th><th class="num">จำนวน</th><th class="num">ราคาขาย</th><th class="num">รวม</th></tr></thead><tbody>' +
+        (c.lines.length ? c.lines.map(function (l) { var it = S.M.itemsById[l.itemId] || { sell: 0 }; total += it.sell * l.qty; return '<tr><td class="name">' + esc(itemName(l.itemId)) + casePieces(c.id, l.itemId, l.from).map(function (k) { return ' <span class="tag amber nowrap">' + esc(pieceLabel(k)) + '</span>'; }).join('') + '</td><td class="fit">' + (INR.isContrast(it.category) ? '' : storeTag(l.from)) + '</td><td class="num">' + n0(l.qty) + '</td><td class="num">' + money(it.sell) + '</td><td class="num">' + money(it.sell * l.qty) + '</td></tr>'; }).join('') : '<tr><td colspan="5">' + emptyHtml('ไม่มีอุปกรณ์') + '</td></tr>') +
+        '</tbody>' + (c.lines.length ? '<tfoot><tr><td colspan="4">รวม</td><td class="num">' + money(total) + '</td></tr></tfoot>' : '') + '</table></div>',
       footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><span class="spacer"></span><button class="btn" data-print>' + ic('print', 'sm') + 'พิมพ์</button><button class="btn primary" data-edit>' + ic('edit', 'sm') + 'แก้ไข</button>',
       onMount: function (el, m) {
-        $('[data-del]', el).onclick = function () { askPasscode('ลบเคสนี้ (อุปกรณ์จะคืนเข้าคลังปลีก)').then(function (pc) { if (pc) act('deleteTxn', { txnId: c.id, passcode: pc, scope: 'delete_cases' }).then(function (r) { if (r) m.close(); }); }); };
+        $('[data-del]', el).onclick = function () { askPasscode('ลบเคสนี้ (อุปกรณ์จะคืนเข้าคลังเดิม)').then(function (pc) { if (pc) act('deleteTxn', { txnId: c.id, passcode: pc, scope: 'delete_cases' }).then(function (r) { if (r) m.close(); }); }); };
         $('[data-edit]', el).onclick = function () {
           m.close();
           S.editingCase = c.id;
           S.caseDraft = { date: c.date, hn: c.hn, disease: c.disease, shift: c.shift, procedures: c.procedures.slice(), techs: c.tech.split(',').map(function (s) { return s.trim(); }).filter(Boolean), notes: c.note };
           var ml = INR.parseContrast(c.contrast);
+          var given = {}; // pieces already placed on an earlier line of the same item + store
           S.cart = c.lines.map(function (l) {
             var it = S.M.itemsById[l.itemId]; var cm = it ? ml.filter(function (x) { return x.name === it.name; })[0] : null;
-            var line = { itemId: l.itemId, qty: l.qty, volumeMl: cm ? cm.ml : '' };
-            var used = casePieces(c.id, l.itemId);
-            if (caseQuotas(l.itemId).length) { line.pieces = used.slice(0, l.qty); while (line.pieces.length < l.qty) line.pieces.push(''); }
+            var line = { itemId: l.itemId, from: l.from, qty: l.qty, volumeMl: cm ? cm.ml : '' };
+            var used = casePieces(c.id, l.itemId, l.from).filter(function (k) { return !given[k]; });
+            if (caseQuotas(l.itemId).length) { line.pieces = used.slice(0, l.qty); line.pieces.forEach(function (k) { given[k] = 1; }); while (line.pieces.length < l.qty) line.pieces.push(''); }
             return line;
           });
           go('case');
@@ -3880,10 +4000,12 @@ if (typeof window !== 'undefined') {
     g = g || { groupId: '', name: '', hoId: '', buy: '', sell: '', ho: '', members: [] };
     var order = g.members.map(function (x) { return x.itemId; });
     var f = function (id, l, val, type, req) { return '<label class="f' + (req ? ' req' : '') + '"><span>' + l + '</span><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(val) + '"></label>'; };
+    var dlRows = function (a) { return a.map(function (p) { return '<dt>' + p[0] + '</dt><dd>' + p[1] + '</dd>'; }).join(''); };
     var kv = function (k, val) { return '<div><div class="k">' + k + '</div><div class="v big">' + n0(val) + '</div></div>'; };
     var m = openModal({
       title: isNew ? 'สร้างกลุ่ม' : esc(g.name), size: 'wide',
-      body: (isNew ? '' : '<div class="kv" style="margin-bottom:16px">' + kv('คลัง INR', g.main) + kv('คลังปลีก', g.retail) + kv('คลังสำรอง', g.buffer) + kv('รวม', g.total) + '</div>') +
+      body: (isNew ? '' : '<div class="kv" style="margin-bottom:16px">' + kv('คลัง INR', g.main) + kv('คลังปลีก', g.retail) + kv('คลังสำรอง', g.buffer) + kv('รวม', g.total) + '</div>' +
+        '<div class="d-cols" style="margin-bottom:16px"><dl class="d-list">' + dlRows([['หมวด', esc(uniq(g.members.map(function (x) { return x.category; })).join(', ') || '—')], ['บริษัท', esc(uniq(g.members.map(function (x) { return x.company; })).join(', ') || '—')], ['HO Item ID', hoCopy(g.hoId) || '—']]) + '</dl><dl class="d-list">' + dlRows(statPairs(g, g, '')) + '</dl></div>') +
         '<div class="form-grid">' + f('g-name', 'ชื่อกลุ่ม', g.name, 'text', true) + f('g-ho', 'HO Item ID', g.hoId) + f('g-buy', 'ราคาซื้อ', g.buy, 'number') + f('g-sell', 'ราคาขาย', g.sell, 'number') + f('g-hos', 'ยอด HO', g.ho, 'number') + '</div>' +
         (isNew ? '' : '<div class="f-label" style="margin:18px 0 6px;font-weight:600">ขนาด</div><div class="list" id="g-order"></div>'),
       footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>บันทึก</button>',
@@ -4347,7 +4469,7 @@ if (typeof window !== 'undefined') {
     };
     $('#qt-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); }, 200);
     bindChips(v, 'qt-st', function (x) { f.st = x; pQuota(v); });
-    $('#qt-add').onclick = function () { quotaForm(null); };
+    $('#qt-add').onclick = function () { quotaForm(); };
     draw();
   }
   function openQuota(id) {
@@ -4365,15 +4487,61 @@ if (typeof window !== 'undefined') {
         (x.history.slice().sort(function (a, b) { return a.pieceNo - b.pieceNo; }).map(function (h) { return '<tr><td class="fit">' + h.pieceNo + '</td><td class="fit">' + esc(fmtDate(h.date)) + '</td><td class="fit">' + esc(h.hn) + '</td><td>' + esc(h.procedure) + '</td></tr>'; }).join('') || '<tr><td colspan="4">' + emptyHtml('ยังไม่ได้ใช้') + '</td></tr>') + '</tbody></table></div>',
       footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><span class="spacer"></span><button class="btn primary" data-edit>' + ic('edit', 'sm') + 'แก้ไข</button>',
       onMount: function (el, m) {
-        $('[data-edit]', el).onclick = function () { m.close(); quotaForm(x); };
+        $('[data-edit]', el).onclick = function () { m.close(); quotaEdit(x); };
         $('[data-del]', el).onclick = function () { askPasscode('ลบโควตานี้').then(function (pc) { if (pc) act('deleteQuota', { id: x.id, passcode: pc }).then(function (r) { if (r) m.close(); }); }); };
       }
     });
   }
-  function quotaForm(x) {
-    x = x || { id: '', physId: '', subId: '', total: '', notes: '' };
+  /* Edit a quota: items and total are locked; tap a piece to switch used / unused, or give a use another piece number */
+  function quotaEdit(x) {
+    var at = {}, freed = [], first = {}; // at[pieceNo] = the use on that piece { src, h }
+    x.history.forEach(function (h) { var n = Number(h.pieceNo); if (n && !at[n]) { at[n] = { src: n, h: h }; first[n] = 1; } });
+    var base = Object.keys(first).map(Number).sort(function (a, b) { return a - b; }).join(','), touched = false;
+    var ro = function (label, v2, cls) { return '<label class="f ' + (cls || '') + '"><span>' + label + '</span><input value="' + esc(v2) + '" readonly tabindex="-1"></label>'; };
+    openModal({
+      title: 'แก้ไขโควตา', noFocus: true,
+      body: '<div class="form-grid">' + ro('ของที่ใช้จริง', x.physName || x.physId, 'full') + ro('ตัดเป็น (ตามเอกสาร)', x.subName || x.subId, 'full') + ro('จำนวนโควตา', x.total) + '<label class="f"><span>ใช้แล้ว</span><input id="qe-used" readonly tabindex="-1"></label></div>' +
+        '<div class="f-label qe-h">ชิ้นที่ใช้ <small class="muted">แตะเพื่อสลับ ใช้ / ไม่ได้ใช้</small></div><div class="pieces" id="qe-grid"></div>' +
+        '<div class="tbl-wrap mt"><table class="tbl" id="qe-t"><thead><tr><th class="fit">ชิ้นที่</th><th class="fit">วันที่</th><th class="fit">HN</th><th>หัตถการ</th></tr></thead><tbody></tbody></table></div>' +
+        '<div class="form-grid mt">' + area('qe-notes', 'หมายเหตุ', x.notes) + '</div>',
+      footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>บันทึก</button>',
+      onMount: function (el, m) {
+        var draw = function () {
+          var used = Object.keys(at).map(Number).sort(function (a, b) { return a - b; }), g = '', all = [];
+          for (var n = 1; n <= x.total; n++) { all.push(n); g += '<button type="button" class="piece' + (at[n] ? ' on' : '') + '" data-p="' + n + '" aria-pressed="' + !!at[n] + '">' + n + '</button>'; }
+          $('#qe-grid', el).innerHTML = g;
+          $('#qe-used', el).value = used.length + ' / ' + x.total;
+          $('#qe-t tbody', el).innerHTML = used.map(function (n) {
+            var h = at[n].h;
+            return '<tr><td class="fit"><select class="qe-no" data-n="' + n + '">' + options(all.map(function (k) { return { v: String(k), l: String(k) }; }), String(n)) + '</select></td><td class="fit">' + esc(h ? fmtDate(h.date) : fmtDate(today())) + '</td><td class="fit">' + esc(h && h.hn || '—') + '</td><td>' + esc(h ? h.procedure || 'ไม่ระบุเคส' : 'ไม่ระบุเคส') + '</td></tr>';
+          }).join('') || '<tr><td colspan="4">' + emptyHtml('ยังไม่ได้ใช้') + '</td></tr>';
+          $$('[data-p]', el).forEach(function (b) {
+            b.onclick = function () {
+              var n = +b.dataset.p; touched = true;
+              // a use taken off one piece moves to the next piece switched on
+              if (at[n]) { if (at[n].src) freed.push(at[n]); delete at[n]; } else at[n] = freed.pop() || { src: 0, h: null };
+              draw();
+            };
+          });
+          $$('.qe-no', el).forEach(function (s2) {
+            s2.onchange = function () { var a = +s2.dataset.n, b = +s2.value, t = at[b]; touched = true; at[b] = at[a]; if (t) at[a] = t; else delete at[a]; draw(); };
+          });
+        };
+        draw();
+        $('[data-c]', el).onclick = function () { m.close(); };
+        $('[data-s]', el).onclick = function () {
+          var p = { id: x.id, notes: val(el, 'qe-notes') };
+          if (touched) { p.base = base; p.pieces = Object.keys(at).map(function (n) { return { pieceNo: +n, src: at[n].src }; }); }
+          var ask = freed.length ? confirmBox('ปลดการตัดของทดแทนออกจากเคส:\n' + freed.map(function (f) { return '• ' + fmtDate(f.h.date) + (f.h.hn ? ' · HN ' + f.h.hn : ''); }).join('\n')) : Promise.resolve(true);
+          ask.then(function (y) { if (y) act('saveQuota', p).then(function (r) { if (r) m.close(); }); });
+        };
+      }
+    });
+  }
+  function quotaForm() {
+    var x = { id: '', physId: '', subId: '', total: '', notes: '' };
     var m = openModal({
-      title: x.id ? 'แก้ไขโควตา' : 'เพิ่มโควตา',
+      title: 'เพิ่มโควตา',
       body: '<div class="form-grid"><div class="f req full"><span>ของที่ใช้จริง</span>' + itemPick('qf-phys', x.physId) + '</div><div class="f req full"><span>ตัดเป็น (ตามเอกสาร)</span>' + itemPick('qf-sub', x.subId) + '</div>' +
         fld('qf-total', 'จำนวนโควตา', x.total, 'number', true, ' min="1"') + area('qf-notes', 'หมายเหตุ', x.notes) + '</div>',
       footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>บันทึก</button>',
@@ -4393,7 +4561,8 @@ if (typeof window !== 'undefined') {
     var holding = S.X.holds.filter(function (h) { return h.status === 'Holding'; });
     v.innerHTML = '<div class="grid g3 kpis">' + kpiCard('n', 'รายการที่ฝาก', holding.length, 'archive') + kpiCard('u', 'จำนวนชิ้น', n0(holding.reduce(function (a, h) { return a + h.qty; }, 0)), 'box') + kpiCard('v', 'บริษัท', uniq(holding.map(function (h) { return h.vendor; })).length, 'building') + '</div>' +
       '<div class="toolbar mt">' + searchBox('bf-q', f.q, 'ค้นหา รายการ / บริษัท') + chips('bf-st', [['Holding', 'ฝากอยู่'], ['Returned', 'คืนแล้ว'], ['', 'ทั้งหมด']], f.st) +
-      '<span class="spacer"></span><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>';
+      '<span class="spacer"></span><span class="btn-pair"><button class="btn" id="vx-add">' + ic('swap', 'sm') + 'แลก</button><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></span></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>' +
+      '<div class="f-label qe-h">ประวัติการแลก</div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
     var draw = function () {
       var q = f.q.toLowerCase();
       var list = S.X.holds.filter(function (h) { return (!f.st || h.status === f.st) && (!q || (h.itemName + ' ' + h.vendor + ' ' + h.notes + ' ' + h.contact).toLowerCase().indexOf(q) >= 0); }).reverse();
@@ -4413,10 +4582,12 @@ if (typeof window !== 'undefined') {
         };
       });
     };
-    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); }, 200);
+    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); drawExchanges(f.q); }, 200);
     bindChips(v, 'bf-st', function (x) { f.st = x; pBuffer(v); });
     $('#bf-add').onclick = function () { holdForm(null); };
+    $('#vx-add').onclick = vexForm;
     draw();
+    drawExchanges(f.q);
   }
   function holdForm(h) {
     var isNew = !h;
@@ -4455,27 +4626,21 @@ if (typeof window !== 'undefined') {
   /* =====================================================================
    * แลก / ยืม — แลกกับบริษัท (Vendor exchange)
    * ===================================================================== */
-  function pVExchange(v) {
-    var f = S.f.vexc || (S.f.vexc = { q: '' });
-    v.innerHTML = '<div class="toolbar one-row">' + searchBox('vx-q', f.q, 'ค้นหา รายการ / บริษัท') + '<button class="btn primary" id="vx-add">' + ic('swap', 'sm') + 'แลกสินค้า</button></div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
-    var draw = function () {
-      var q = f.q.toLowerCase();
-      var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
-      $('#vx-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">ส่งออก</th><th class="name">รับเข้า</th><th class="hm">บริษัท</th><th class="fit hm">ผู้บันทึก</th><th class="fit"></th></tr></thead><tbody>' +
-        (list.map(function (e) {
-          return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
-            '<td class="fit"><button class="icon-btn danger" data-del="' + esc(e.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
-        }).join('') || '<tr><td colspan="6">' + emptyHtml('ยังไม่มีการแลก', 'swap') + '</td></tr>') + '</tbody>';
-      $$('[data-del]', $('#vx-t')).forEach(function (b) { b.onclick = function () { askPasscode('ลบรายการแลกนี้ (ยอดคลังจะย้อนกลับ)').then(function (pc) { if (pc) act('deleteTxn', { txnId: b.dataset.del, passcode: pc, scope: 'delete_swap' }); }); }; });
-    };
-    $('#vx-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); }, 200);
-    $('#vx-add').onclick = vexForm;
-    draw();
+  /* Exchange history, shown under the คลังสำรอง list and filtered by the same search box */
+  function drawExchanges(text) {
+    var q = text.toLowerCase();
+    var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
+    $('#vx-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">ส่งออก</th><th class="name">รับเข้า</th><th class="hm">บริษัท</th><th class="fit hm">ผู้บันทึก</th><th class="fit"></th></tr></thead><tbody>' +
+      (list.map(function (e) {
+        return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
+          '<td class="fit"><button class="icon-btn danger" data-del="' + esc(e.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
+      }).join('') || '<tr><td colspan="6">' + emptyHtml('ยังไม่มีการแลก', 'swap') + '</td></tr>') + '</tbody>';
+    $$('[data-del]', $('#vx-t')).forEach(function (b) { b.onclick = function () { askPasscode('ลบรายการแลกนี้ (ยอดคลังจะย้อนกลับ)').then(function (pc) { if (pc) act('deleteTxn', { txnId: b.dataset.del, passcode: pc, scope: 'delete_swap' }); }); }; });
   }
   function vexForm() {
     var m = openModal({
       title: 'แลกสินค้ากับบริษัท', size: 'wide',
-      body: '<div class="form-grid c3">' + fld('vx-date', 'วันที่', today(), 'date', true) + fld('vx-vendor', 'บริษัท', '', 'text', true, ' list="dl-co3"') + staffSelect('vx-user') + '</div>' +
+      body: '<div class="form-grid c3">' + fld('vx-date', 'วันที่', today(), 'date', true) + fld('vx-vendor', 'บริษัท', '', 'text', false, ' list="dl-co3"') + staffSelect('vx-user') + '</div>' +
         '<div class="grid g2 mt"><div class="sub-card"><div class="sub-h">' + ic('up', 'sm') + 'ส่งออก</div><div class="stack">' + itemPick('vx-out', '') + '<div class="row"><select id="vx-outloc" style="flex:1">' + locOptions('Buffer') + '</select><input type="number" id="vx-outqty" value="1" min="1" style="width:90px"></div><div class="small muted" id="vx-outstock"></div></div></div>' +
         '<div class="sub-card"><div class="sub-h">' + ic('down', 'sm') + 'รับเข้า</div><div class="stack">' + itemPick('vx-in', '') + '<div class="row"><select id="vx-inloc" style="flex:1">' + locOptions('Main') + '</select><input type="number" id="vx-inqty" value="1" min="1" style="width:90px"></div><div class="small muted" id="vx-instock"></div></div></div></div>' +
         '<div class="form-grid mt">' + area('vx-note', 'หมายเหตุ', '') + '</div>' + companyList('dl-co3'),
@@ -4532,19 +4697,23 @@ if (typeof window !== 'undefined') {
     bindChips(v, 'ln-st', function (x) { f.st = x; pLoans(v); });
     $('#ln-dir').onchange = function (e) { f.dir = e.target.value; pLoans(v); };
     $$('[data-kpi]', v).forEach(function (k) { k.onclick = function () { var d = k.dataset.kpi === 'in' ? 'We Borrowed (Inward)' : 'They Borrowed (Outward)'; f.dir = f.dir === d ? '' : d; f.st = 'open'; pLoans(v); }; });
-    $('#ln-add').onclick = loanForm;
+    $('#ln-add').onclick = function () { loanForm(null); };
     draw();
   }
-  function loanForm() {
+  function loanForm(l) {
+    var isNew = !l;
+    l = l || { id: '', direction: 'They Borrowed (Outward)', scope: 'Internal', dept: '', docNo: '', itemId: '', itemName: '', total: 1, location: 'Main', date: today(), tech: undefined, notes: '', history: [] };
+    var base = JSON.stringify(l.history), rets = l.history.map(function (h) { return { date: h.date, qty: h.qty, returnedBy: h.returnedBy, notes: h.notes }; });
     var m = openModal({
-      title: 'ยืม / ให้ยืม',
-      body: '<div class="form-grid">' + sel('lf-dir', 'ประเภท', [{ v: 'They Borrowed (Outward)', l: 'ให้ยืม (ของออก)' }, { v: 'We Borrowed (Inward)', l: 'เรายืม (ของเข้า)' }], 'They Borrowed (Outward)', true) +
-        sel('lf-scope', 'หน่วยงาน', [{ v: 'Internal', l: 'ภายใน รพ.' }, { v: 'External', l: 'ภายนอก' }], 'Internal', true) +
-        fld('lf-dept', 'ชื่อหน่วยงาน / รพ.', '', 'text', true, ' list="dl-dept"') + fld('lf-doc', 'เลขที่เอกสาร', '', 'text') +
-        '<div class="f req full"><span>รายการ</span>' + itemPick('lf-item', '', true) + '</div>' +
-        fld('lf-qty', 'จำนวน', 1, 'number', true, ' min="1"') +
-        sel('lf-loc', 'ตัดยอด / เพิ่มยอดที่', LOC_ALL.map(function (l) { return { v: l, l: locName(l) }; }).concat([{ v: 'Track Only', l: 'ไม่กระทบสต็อก' }]), 'Main', true) +
-        fld('lf-date', 'วันที่', today(), 'date', true) + staffSelect('lf-user') + area('lf-notes', 'หมายเหตุ', '') + '</div><datalist id="dl-dept"></datalist><div class="small muted" id="lf-stock"></div>',
+      title: isNew ? 'ยืม / ให้ยืม' : 'แก้ไขรายการยืม', size: rets.length ? 'wide' : '',
+      body: '<div class="form-grid">' + sel('lf-dir', 'ประเภท', [{ v: 'They Borrowed (Outward)', l: 'ให้ยืม (ของออก)' }, { v: 'We Borrowed (Inward)', l: 'เรายืม (ของเข้า)' }], l.direction, true) +
+        sel('lf-scope', 'หน่วยงาน', [{ v: 'Internal', l: 'ภายใน รพ.' }, { v: 'External', l: 'ภายนอก' }], l.scope, true) +
+        fld('lf-dept', 'ชื่อหน่วยงาน / รพ.', l.dept, 'text', true, ' list="dl-dept"') + fld('lf-doc', 'เลขที่เอกสาร', l.docNo, 'text') +
+        '<div class="f req full"><span>รายการ</span>' + itemPick('lf-item', l.itemId, true) + '</div>' +
+        fld('lf-qty', 'จำนวน', l.total, 'number', true, ' min="1"') +
+        sel('lf-loc', 'ตัดยอด / เพิ่มยอดที่', LOC_ALL.map(function (l) { return { v: l, l: locName(l) }; }).concat([{ v: 'Track Only', l: 'ไม่กระทบสต็อก' }]), l.location, true) +
+        fld('lf-date', 'วันที่', l.date, 'date', true) + staffSelect('lf-user', l.tech) + area('lf-notes', 'หมายเหตุ', l.notes) + '</div><datalist id="dl-dept"></datalist><div class="small muted" id="lf-stock"></div>' +
+        (rets.length ? '<div class="f-label qe-h">ประวัติการคืน</div><div class="lr-list" id="lf-rets"></div>' : ''),
       footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>บันทึก</button>',
       onMount: function (el, m) {
         bindPick(el);
@@ -4556,10 +4725,25 @@ if (typeof window !== 'undefined') {
         };
         $('#lf-scope', el).onchange = upd; $('#lf-item', el).addEventListener('change', function () { if (val(el, 'lf-item') && val(el, 'lf-loc') === 'Track Only') $('#lf-loc', el).value = 'Main'; upd(); });
         upd();
+        var drawRets = function () {
+          var box = $('#lf-rets', el); if (!box) return;
+          box.innerHTML = rets.map(function (h, i) {
+            var names = uniq(S.M.users.map(function (x) { return x.nickname; }).concat([h.returnedBy]));
+            return '<div class="lr-line"><input type="date" aria-label="วันที่คืน" data-r="' + i + '|date" value="' + esc(h.date) + '"><input type="number" min="1" aria-label="จำนวน" data-r="' + i + '|qty" value="' + esc(h.qty) + '"><select aria-label="ผู้บันทึก" data-r="' + i + '|returnedBy">' + options(names, h.returnedBy, 'ผู้บันทึก') + '</select><input placeholder="หมายเหตุ" aria-label="หมายเหตุ" data-r="' + i + '|notes" value="' + esc(h.notes) + '"><button type="button" class="icon-btn danger" data-rx="' + i + '" title="ลบ">' + ic('trash', 'sm') + '</button></div>';
+          }).join('') || '<div class="small muted">ยังไม่มีการคืน</div>';
+          $$('[data-r]', box).forEach(function (x) { x.oninput = x.onchange = function () { var a = x.dataset.r.split('|'); rets[+a[0]][a[1]] = x.value; }; });
+          $$('[data-rx]', box).forEach(function (x) { x.onclick = function () { rets.splice(+x.dataset.rx, 1); drawRets(); }; });
+        };
+        drawRets();
         $('[data-c]', el).onclick = function () { m.close(); };
         $('[data-s]', el).onclick = function () {
           var u = needUser(el, 'lf-user'); if (!u) return;
-          act('saveLoan', { user: u, date: val(el, 'lf-date'), direction: val(el, 'lf-dir'), scope: val(el, 'lf-scope'), dept: val(el, 'lf-dept'), docNo: val(el, 'lf-doc'), itemId: val(el, 'lf-item'), qty: val(el, 'lf-qty'), location: val(el, 'lf-loc'), notes: val(el, 'lf-notes') }).then(function (r) { if (r) m.close(); });
+          var p = { user: u, date: val(el, 'lf-date'), direction: val(el, 'lf-dir'), scope: val(el, 'lf-scope'), dept: val(el, 'lf-dept'), docNo: val(el, 'lf-doc'), itemId: val(el, 'lf-item'), itemName: val(el, 'lf-item') ? '' : l.itemName, qty: val(el, 'lf-qty'), location: val(el, 'lf-loc'), notes: val(el, 'lf-notes') };
+          var send = function () { act(isNew ? 'saveLoan' : 'updateLoan', p).then(function (r) { if (r) m.close(); }); };
+          if (isNew) { send(); return; }
+          p.id = l.id; p.base = base; p.returns = rets;
+          if (rets.length < l.history.length) askPasscode('ลบประวัติการคืน').then(function (pc) { if (pc) { p.passcode = pc; send(); } });
+          else send();
         };
       }
     });
@@ -4574,8 +4758,9 @@ if (typeof window !== 'undefined') {
         '<div class="tbl-wrap mt"><table class="tbl"><thead><tr><th class="fit">วันที่คืน</th><th class="num">จำนวน</th><th class="fit">ผู้บันทึก</th><th>หมายเหตุ</th></tr></thead><tbody>' +
         (l.history.map(function (h) { return '<tr><td class="fit">' + esc(fmtDate(h.date)) + '</td><td class="num">' + n0(h.qty) + '</td><td class="fit">' + esc(h.returnedBy) + '</td><td>' + esc(h.notes) + '</td></tr>'; }).join('') || '<tr><td colspan="4">' + emptyHtml('ยังไม่มีการคืน') + '</td></tr>') + '</tbody></table></div>' +
         (l.remaining > 0 ? '<div class="sub-card mt"><div class="sub-h">' + ic('undo', 'sm') + 'บันทึกการคืน (ค้าง ' + n0(l.remaining) + ')</div><div class="form-grid c3">' + fld('lr-date', 'วันที่', today(), 'date', true) + fld('lr-qty', 'จำนวน', l.remaining, 'number', true, ' min="1" max="' + l.remaining + '"') + staffSelect('lr-user') + area('lr-notes', 'หมายเหตุ', '') + '</div></div>' : ''),
-      footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><span class="spacer"></span>' + (l.remaining > 0 ? '<button class="btn primary" data-ret>' + ic('check', 'sm') + 'บันทึกการคืน</button>' : ''),
+      footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><span class="spacer"></span><button class="btn" data-edit>' + ic('edit', 'sm') + 'แก้ไข</button>' + (l.remaining > 0 ? '<button class="btn primary" data-ret>' + ic('check', 'sm') + 'บันทึกการคืน</button>' : ''),
       onMount: function (el, m) {
+        $('[data-edit]', el).onclick = function () { m.close(); loanForm(l); };
         $('[data-del]', el).onclick = function () { askPasscode('ลบรายการยืมนี้' + (l.remaining > 0 && l.location !== 'Track Only' ? ' (ยอดค้าง ' + l.remaining + ' จะย้อนกลับ)' : '')).then(function (pc) { if (pc) act('deleteLoan', { id: l.id, passcode: pc, user: S.user }).then(function (r) { if (r) m.close(); }); }); };
         if ($('[data-ret]', el)) $('[data-ret]', el).onclick = function () {
           var u = needUser(el, 'lr-user'); if (!u) return;
