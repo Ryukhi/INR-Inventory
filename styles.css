@@ -860,4 +860,4 @@ button.piece.on { background: var(--g); }
 }
 /* คลังสำรอง: แลก + รับฝาก stay together */
 .btn-pair { display: inline-flex; gap: 8px; }
-@media (max-width: 768px) { .btn-pair { flex: 1 1 100%; } .btn-pair .btn { flex: 1 1 0; } }
+@media (max-width: 768px) { .btn-pair { flex: 1 1 100%; } .btn-pair .btn { flex: 1 1 0; justify-content: center; } }
