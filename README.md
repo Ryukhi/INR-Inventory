@@ -75,6 +75,12 @@ The passcodes are kept in the Supabase `Settings` rows and can be changed in **�
 
 ## Version history (short)
 
+- **4.6.0** (2026-12-29):
+  - บันทึกเคส: each item is taken from คลังปลีก or คลังสำรอง (drop-down before the quantity left); the same item can be on two lines from different stores; the store is shown before the quantity, and stock is cut from that store. Contrast media unchanged (always คลังปลีก).
+  - คลังเวชภัณฑ์: item detail (and group detail) shows every field.
+  - กระทบยอด → HO Stock: HO Item ID column, tap to copy.
+  - ยืม / ให้ยืม: a loan and its return history can be edited; its stock movements are replaced to match. Removing a return needs the แลก / ยืม passcode.
+  - ของทดแทน: items and total are locked after creation; editing changes only which pieces are used and the note.
 - **4.5.1** (2026-12-14): computer panels are back to the full page width (all the same width, centred); spare width is shared across columns, number columns centred; column moving, centred headers and resizing kept.
 - **4.5.0** (2026-12-11): drag to reorder in ตั้งค่า (lists, items inside a group, saved at once); drag a table header to move a column (computer, saved per device); headers centred, tables flush with their frame; tables and their panels fit their data on the computer; กระทบยอด narrower and in คลังเวชภัณฑ์ order; light theme menu rail is white.
 - **4.4.3** (2026-12-08): คลังเวชภัณฑ์ print = exactly the rows, columns and order on screen, headed "คลังเวชภัณฑ์ INR วันที่ …".
