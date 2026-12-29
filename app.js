@@ -1,4 +1,4 @@
-/* INR Stock v2 4.6.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.6.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.6.0';
+var INR_VERSION = '4.6.1';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -1163,7 +1163,7 @@ function buildExt_(t, M) {
   });
   exchanges.forEach(function (e) {
     e.outName = nameOf(e.outId); e.inName = nameOf(e.inId);
-    var m = /^Vendor exchange: ([^—]*)(?: — (.*))?$/.exec(e.note || '');
+    var m = /^Vendor exchange:\s*([^—]*?)\s*(?:— (.*))?$/.exec(e.note || '');
     e.vendor = m ? str_(m[1]) : ''; e.remark = m ? str_(m[2]) : e.note;
   });
 
@@ -1451,7 +1451,6 @@ API.vendorExchange = function (p) {
     if (!out) fail_('Choose the item sent to the vendor');
     if (!inn) fail_('Choose the item received from the vendor');
     if (!(num_(p.outQty) > 0) || !(num_(p.inQty) > 0)) fail_('Quantity must be more than 0');
-    if (!str_(p.vendor)) fail_('Vendor is required');
     var outLoc = LOCATIONS.indexOf(p.outLocation) >= 0 ? p.outLocation : 'Buffer';
     var inLoc = LOCATIONS.indexOf(p.inLocation) >= 0 ? p.inLocation : 'Main';
     var id = newRawId_('EXC');
@@ -2436,11 +2435,11 @@ if (typeof window !== 'undefined') {
   var GROUPS = {
     cases: [['new', 'บันทึกเคส', 'casePlus', 'pCase'], ['history', 'ประวัติเคส', 'history', 'pHistory']],
     recon: [['count', 'INR Stock', 'count', 'pCount'], ['ho', 'HO Stock', 'building', 'pHo']],
-    swap: [['quota', 'ของทดแทน', 'repeat', 'pQuota'], ['buffer', 'คลังสำรอง', 'archive', 'pBuffer'], ['vexchange', 'แลกกับบริษัท', 'swap', 'pVExchange'], ['loans', 'ยืม / ให้ยืม', 'users', 'pLoans']],
+    swap: [['quota', 'ของทดแทน', 'repeat', 'pQuota'], ['buffer', 'คลังสำรอง', 'archive', 'pBuffer'], ['loans', 'ยืม / ให้ยืม', 'users', 'pLoans']],
     proc: [['ebidding', 'E-Bidding', 'list', 'pPlan'], ['contract', 'สัญญา', 'file', 'pPlan'], ['po', 'PO', 'file', 'pOrders'], ['sp', 'ซื้อเฉพาะ', 'cart', 'pOrders'], ['receiving', 'รับของ', 'truck', 'pReceiving']]
   };
   // Old page ids → [group, sub]
-  var ALIAS = { 'case': ['cases', 'new'], history: ['cases', 'history'], count: ['recon', 'count'], ho: ['recon', 'ho'], movements: ['move', ''], quota: ['swap', 'quota'], buffer: ['swap', 'buffer'], vexchange: ['swap', 'vexchange'], loans: ['swap', 'loans'], receiving: ['proc', 'receiving'] };
+  var ALIAS = { 'case': ['cases', 'new'], history: ['cases', 'history'], count: ['recon', 'count'], ho: ['recon', 'ho'], movements: ['move', ''], quota: ['swap', 'quota'], buffer: ['swap', 'buffer'], vexchange: ['swap', 'buffer'], loans: ['swap', 'loans'], receiving: ['proc', 'receiving'] };
   var BNAV = [['home', 'หน้าแรก', 'home'], ['case', 'บันทึกเคส', 'casePlus'], ['stock', 'คลังเวชภัณฑ์', 'box'], ['move', 'รับ/จ่าย/โอน', 'swap'], ['more', 'เมนู', 'menu']];
 
   /* ---------------- Labels ---------------- */
@@ -2778,7 +2777,7 @@ if (typeof window !== 'undefined') {
     var v = $('#view');
     var FN = {
       home: pHome, pCase: pCase, pHistory: pHistory, stock: pStock, move: pMove, pCount: pCount, pHo: pHo, reports: pReports, settings: pSettings,
-      pQuota: pQuota, pBuffer: pBuffer, pVExchange: pVExchange, pLoans: pLoans, pPlan: pPlan, pOrders: pOrders, pReceiving: pReceiving, assets: pAssets
+      pQuota: pQuota, pBuffer: pBuffer, pLoans: pLoans, pPlan: pPlan, pOrders: pOrders, pReceiving: pReceiving, assets: pAssets
     };
     var g = GROUPS[S.page], st = $('#subtabs');
     st.innerHTML = '';
@@ -4562,7 +4561,8 @@ if (typeof window !== 'undefined') {
     var holding = S.X.holds.filter(function (h) { return h.status === 'Holding'; });
     v.innerHTML = '<div class="grid g3 kpis">' + kpiCard('n', 'รายการที่ฝาก', holding.length, 'archive') + kpiCard('u', 'จำนวนชิ้น', n0(holding.reduce(function (a, h) { return a + h.qty; }, 0)), 'box') + kpiCard('v', 'บริษัท', uniq(holding.map(function (h) { return h.vendor; })).length, 'building') + '</div>' +
       '<div class="toolbar mt">' + searchBox('bf-q', f.q, 'ค้นหา รายการ / บริษัท') + chips('bf-st', [['Holding', 'ฝากอยู่'], ['Returned', 'คืนแล้ว'], ['', 'ทั้งหมด']], f.st) +
-      '<span class="spacer"></span><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>';
+      '<span class="spacer"></span><span class="btn-pair"><button class="btn" id="vx-add">' + ic('swap', 'sm') + 'แลก</button><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></span></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>' +
+      '<div class="f-label qe-h">ประวัติการแลก</div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
     var draw = function () {
       var q = f.q.toLowerCase();
       var list = S.X.holds.filter(function (h) { return (!f.st || h.status === f.st) && (!q || (h.itemName + ' ' + h.vendor + ' ' + h.notes + ' ' + h.contact).toLowerCase().indexOf(q) >= 0); }).reverse();
@@ -4582,10 +4582,12 @@ if (typeof window !== 'undefined') {
         };
       });
     };
-    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); }, 200);
+    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); drawExchanges(f.q); }, 200);
     bindChips(v, 'bf-st', function (x) { f.st = x; pBuffer(v); });
     $('#bf-add').onclick = function () { holdForm(null); };
+    $('#vx-add').onclick = vexForm;
     draw();
+    drawExchanges(f.q);
   }
   function holdForm(h) {
     var isNew = !h;
@@ -4624,27 +4626,21 @@ if (typeof window !== 'undefined') {
   /* =====================================================================
    * แลก / ยืม — แลกกับบริษัท (Vendor exchange)
    * ===================================================================== */
-  function pVExchange(v) {
-    var f = S.f.vexc || (S.f.vexc = { q: '' });
-    v.innerHTML = '<div class="toolbar one-row">' + searchBox('vx-q', f.q, 'ค้นหา รายการ / บริษัท') + '<button class="btn primary" id="vx-add">' + ic('swap', 'sm') + 'แลกสินค้า</button></div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
-    var draw = function () {
-      var q = f.q.toLowerCase();
-      var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
-      $('#vx-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">ส่งออก</th><th class="name">รับเข้า</th><th class="hm">บริษัท</th><th class="fit hm">ผู้บันทึก</th><th class="fit"></th></tr></thead><tbody>' +
-        (list.map(function (e) {
-          return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
-            '<td class="fit"><button class="icon-btn danger" data-del="' + esc(e.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
-        }).join('') || '<tr><td colspan="6">' + emptyHtml('ยังไม่มีการแลก', 'swap') + '</td></tr>') + '</tbody>';
-      $$('[data-del]', $('#vx-t')).forEach(function (b) { b.onclick = function () { askPasscode('ลบรายการแลกนี้ (ยอดคลังจะย้อนกลับ)').then(function (pc) { if (pc) act('deleteTxn', { txnId: b.dataset.del, passcode: pc, scope: 'delete_swap' }); }); }; });
-    };
-    $('#vx-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); }, 200);
-    $('#vx-add').onclick = vexForm;
-    draw();
+  /* Exchange history, shown under the คลังสำรอง list and filtered by the same search box */
+  function drawExchanges(text) {
+    var q = text.toLowerCase();
+    var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
+    $('#vx-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">ส่งออก</th><th class="name">รับเข้า</th><th class="hm">บริษัท</th><th class="fit hm">ผู้บันทึก</th><th class="fit"></th></tr></thead><tbody>' +
+      (list.map(function (e) {
+        return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
+          '<td class="fit"><button class="icon-btn danger" data-del="' + esc(e.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
+      }).join('') || '<tr><td colspan="6">' + emptyHtml('ยังไม่มีการแลก', 'swap') + '</td></tr>') + '</tbody>';
+    $$('[data-del]', $('#vx-t')).forEach(function (b) { b.onclick = function () { askPasscode('ลบรายการแลกนี้ (ยอดคลังจะย้อนกลับ)').then(function (pc) { if (pc) act('deleteTxn', { txnId: b.dataset.del, passcode: pc, scope: 'delete_swap' }); }); }; });
   }
   function vexForm() {
     var m = openModal({
       title: 'แลกสินค้ากับบริษัท', size: 'wide',
-      body: '<div class="form-grid c3">' + fld('vx-date', 'วันที่', today(), 'date', true) + fld('vx-vendor', 'บริษัท', '', 'text', true, ' list="dl-co3"') + staffSelect('vx-user') + '</div>' +
+      body: '<div class="form-grid c3">' + fld('vx-date', 'วันที่', today(), 'date', true) + fld('vx-vendor', 'บริษัท', '', 'text', false, ' list="dl-co3"') + staffSelect('vx-user') + '</div>' +
         '<div class="grid g2 mt"><div class="sub-card"><div class="sub-h">' + ic('up', 'sm') + 'ส่งออก</div><div class="stack">' + itemPick('vx-out', '') + '<div class="row"><select id="vx-outloc" style="flex:1">' + locOptions('Buffer') + '</select><input type="number" id="vx-outqty" value="1" min="1" style="width:90px"></div><div class="small muted" id="vx-outstock"></div></div></div>' +
         '<div class="sub-card"><div class="sub-h">' + ic('down', 'sm') + 'รับเข้า</div><div class="stack">' + itemPick('vx-in', '') + '<div class="row"><select id="vx-inloc" style="flex:1">' + locOptions('Main') + '</select><input type="number" id="vx-inqty" value="1" min="1" style="width:90px"></div><div class="small muted" id="vx-instock"></div></div></div></div>' +
         '<div class="form-grid mt">' + area('vx-note', 'หมายเหตุ', '') + '</div>' + companyList('dl-co3'),

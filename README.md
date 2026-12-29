@@ -61,7 +61,7 @@ The same card shows the time of the last copy and has **สำรองตอน
 | คลังเวชภัณฑ์ | Stock list with category chips |
 | รับ / จ่าย / โอน | Stock in, stock out, transfer between stores, movement history |
 | กระทบยอด | INR Stock (count คลัง INR / คลังปลีก / คลังสำรอง), HO Stock (HO check) |
-| แลก / ยืม | ของทดแทน, คลังสำรอง, แลกกับบริษัท, ยืม / ให้ยืม |
+| แลก / ยืม | ของทดแทน, คลังสำรอง (รับฝาก + แลกกับบริษัท), ยืม / ให้ยืม |
 | จัดซื้อ | E-Bidding, contracts, PO, special purchase, receiving |
 | ครุภัณฑ์ | Assets, maintenance, QR stickers (75×35 mm) and QR scan |
 | สถิติ | Overview, procedures, diagnosis, devices, contrast, shifts, staff, stock value |
@@ -75,6 +75,7 @@ The passcodes are kept in the Supabase `Settings` rows and can be changed in **�
 
 ## Version history (short)
 
+- **4.6.1** (2026-12-29): แลกกับบริษัท moved into the คลังสำรอง page (แลก button before รับฝาก, history below); the company name is optional.
 - **4.6.0** (2026-12-29):
   - บันทึกเคส: each item is taken from คลังปลีก or คลังสำรอง (drop-down before the quantity left); the same item can be on two lines from different stores; the store is shown before the quantity, and stock is cut from that store. Contrast media unchanged (always คลังปลีก).
   - คลังเวชภัณฑ์: item detail (and group detail) shows every field.

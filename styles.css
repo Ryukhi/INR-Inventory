@@ -858,3 +858,6 @@ button.piece.on { background: var(--g); }
   .lr-line > input:nth-of-type(3) { grid-column: 1 / 4; grid-row: 2; }
   .lr-line > button { grid-column: 4; grid-row: 1; }
 }
+/* คลังสำรอง: แลก + รับฝาก stay together */
+.btn-pair { display: inline-flex; gap: 8px; }
+@media (max-width: 768px) { .btn-pair { flex: 1 1 100%; } .btn-pair .btn { flex: 1 1 0; } }
