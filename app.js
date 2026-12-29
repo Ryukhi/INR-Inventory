@@ -1,4 +1,4 @@
-/* INR Stock v2 4.6.1 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.6.2 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.6.1';
+var INR_VERSION = '4.6.2';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -3435,7 +3435,7 @@ if (typeof window !== 'undefined') {
       '<div class="card">' + cardH('ข้อมูลเคส', 'casePlus') + '<div class="form-grid">' +
       '<label class="f req half"><span>วันที่</span><input type="date" id="cf-date" value="' + esc(d.date) + '"></label>' +
       '<label class="f half"><span>เวร</span><select id="cf-shift">' + options(L.shifts, d.shift, 'เลือก') + '</select></label>' +
-      '<label class="f req half"><span>HN</span><input id="cf-hn" value="' + esc(d.hn) + '" autocomplete="off" inputmode="numeric"></label>' +
+      '<label class="f req half"><span>HN</span><input id="cf-hn" value="' + esc(d.hn) + '" autocomplete="off" autocorrect="off" spellcheck="false"></label>' +
       '<label class="f half"><span>การวินิจฉัย</span><select id="cf-dis">' + options(L.diseases, d.disease, 'เลือก') + '</select></label>' +
       '<div class="f full req"><span>หัตถการ</span>' + msel('cf-procs', L.procedures, d.procedures) + '</div>' +
       '<div class="f full req"><span>ผู้ปฏิบัติงาน</span>' + msel('cf-techs', S.M.users.map(function (u) { return u.nickname; }), d.techs) + '</div>' +

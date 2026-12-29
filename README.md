@@ -75,6 +75,7 @@ The passcodes are kept in the Supabase `Settings` rows and can be changed in **�
 
 ## Version history (short)
 
+- **4.6.2** (2026-12-29): the HN box in บันทึกเคส opens the full keyboard on phones, so letters and numbers can both be typed.
 - **4.6.1** (2026-12-29): แลกกับบริษัท moved into the คลังสำรอง page (แลก button before รับฝาก, history below); the company name is optional.
 - **4.6.0** (2026-12-29):
   - บันทึกเคส: each item is taken from คลังปลีก or คลังสำรอง (drop-down before the quantity left); the same item can be on two lines from different stores; the store is shown before the quantity, and stock is cut from that store. Contrast media unchanged (always คลังปลีก).
