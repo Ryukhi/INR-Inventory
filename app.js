@@ -1,4 +1,4 @@
-/* INR Stock v2 4.6.2 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
+/* INR Stock v2 4.7.0 — built file: Code.js (shared logic) + src/app-ui.js. Edit those, then run build.py. */
 /* =====================================================================
  * INR Stock v2 — Back end (Google Apps Script) + shared logic
  *
@@ -13,7 +13,7 @@
  * back end can be pointed at a COPY of the existing spreadsheet.
  * ===================================================================== */
 
-var INR_VERSION = '4.6.2';
+var INR_VERSION = '4.7.0';
 
 /* ---------- Sheet schema (column order = sheet column order) ---------- */
 var SCHEMA = {
@@ -23,7 +23,7 @@ var SCHEMA = {
     'Company/Vendor', 'Group ID', 'HO Last Checked'],
   Raw_data: ['Date', 'Transaction ID', 'Transaction Type', 'Patient HN', 'Device', 'Quantity',
     'From Location', 'To Location', 'Disease', 'Procedure', 'Shift', 'Tech', 'Complication',
-    'Contrast Media', 'Deleted'],
+    'Contrast Media', 'Deleted', 'Hold Link'], // Hold Link: see holdStates_
   Groups: ['Group ID', 'Group Name', 'HO Item ID', 'Buy Price', 'Sell Price', 'HO Stock',
     'HO Last Checked', 'Sub Item Order'],
   Others: ['Disease', 'Procedure Types', 'Shift', 'Category', 'Departments'],
@@ -193,7 +193,7 @@ function txnFromRow_(r, idx) {
     row: idx, date: normDate_(r[0]), id: str_(r[1]), type: str_(r[2]), hn: str_(r[3]),
     itemId: str_(r[4]), qty: num_(r[5]), from: str_(r[6]), to: str_(r[7]), disease: str_(r[8]),
     procedure: str_(r[9]), shift: str_(r[10]), tech: str_(r[11]), note: str_(r[12]),
-    contrast: str_(r[13])
+    contrast: str_(r[13]), link: str_(r[15])
   };
 }
 
@@ -315,7 +315,7 @@ function buildCases_(txns) {
       };
       list.push(c);
     }
-    if (x.itemId) c.lines.push({ itemId: x.itemId, qty: x.qty, row: x.row, from: useStore_(x.from) });
+    if (x.itemId) c.lines.push({ itemId: x.itemId, qty: x.qty, row: x.row, from: useStore_(x.from), holdId: x.link });
   });
   list.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1); });
   return list;
@@ -534,7 +534,7 @@ function newTxnId_(type) {
 function rawRow_(o) {
   return [o.date || today_(), o.id, o.type, o.hn || '', o.itemId || '', o.qty || 0, o.from || '',
     o.to || '', o.disease || '', o.procedure || '', o.shift || '', o.tech || '', o.note || '',
-    o.contrast || '', ''];
+    o.contrast || '', '', o.link || ''];
 }
 
 /* Auto-group: ungrouped items sharing an HO Item ID join/create a group */
@@ -772,6 +772,9 @@ var API = {
   deleteTxn: function (p) {
     return withLock_(function () {
       checkPasscode_(p.scope === 'delete_cases' || p.scope === 'delete_swap' ? p.scope : 'delete_stock', p.passcode);
+      var changes = holdMove_(str_(p.txnId), '', []);
+      holdCheck_(changes, [], str_(p.txnId));
+      applyRaw_(changes);
       var n = API._softDeleteTxn(p.txnId);
       if (!n) fail_('Transaction not found');
       return ok_('Deleted ' + n + ' row(s)');
@@ -791,7 +794,7 @@ var API = {
 
   /* ---------------- Cases (Procedure Use) ----------------
    * payload: { user, date, hn, disease, shift, procedures[], techs[], notes,
-   *            devices:[{itemId, qty, volumeMl, from:'Retail'|'Buffer'}], editOf? , passcode? }
+   *            devices:[{itemId, qty, volumeMl, from:'Retail'|'Buffer', holdId}], editOf? , passcode? }
    */
   saveCase: function (p) {
     return withLock_(function () {
@@ -809,6 +812,7 @@ var API = {
         if (!it) fail_('Unknown item: ' + d.itemId);
         if (!(num_(d.qty) > 0)) fail_('Quantity must be more than 0 for ' + it.name);
         d.from = isContrast_(it.category) ? 'Retail' : useStore_(d.from);
+        d.holdId = d.from === 'Buffer' ? str_(d.holdId) : '';
         if (isContrast_(it.category)) {
           if (!(num_(d.volumeMl) > 0)) fail_('Enter the volume (ml) used for ' + it.name);
           contrastParts.push(it.name + ' (' + num_(d.volumeMl) + ' ml, ' + num_(d.qty) + ' btl)');
@@ -816,7 +820,6 @@ var API = {
       });
       if (p.editOf) {
         checkPasscode_('delete_cases', p.passcode);
-        if (!API._softDeleteTxn(p.editOf)) fail_('Original case not found');
       }
       var id = newTxnId_('Procedure Use');
       var base = {
@@ -826,9 +829,16 @@ var API = {
       };
       var rows = devices.length ? devices.map(function (d) {
         var o = {}; for (var k in base) o[k] = base[k];
-        o.itemId = str_(d.itemId); o.qty = num_(d.qty); o.from = d.from;
+        o.itemId = str_(d.itemId); o.qty = num_(d.qty); o.from = d.from; o.link = d.holdId;
         return rawRow_(o);
       }) : [rawRow_(base)];
+      // Exchanges already made for this case's deposit items follow the case to its new number
+      var changes = p.editOf ? holdMove_(str_(p.editOf), id, devices) : {};
+      holdCheck_(changes, rows, str_(p.editOf));
+      if (p.editOf) {
+        if (!API._softDeleteTxn(p.editOf)) fail_('Original case not found');
+        applyRaw_(changes);
+      }
       quotaCheck_(devices);
       Store.append('Raw_data', rows);
       if (devices.length) quotaTrack_(base, devices);
@@ -1130,7 +1140,7 @@ function buildExt_(t, M) {
     });
   });
 
-  var holds = [];
+  var holds = [], dues = [], holdById = {}, hst = holdStates_(rowsOf_(t, 'Raw_data'), rowsOf_(t, 'Consignment_Hold'));
   rowsOf_(t, 'Consignment_Hold').forEach(function (r, idx) {
     if (isDeleted_(r[12]) || !str_(r[0])) return;
     holds.push({
@@ -1138,7 +1148,16 @@ function buildExt_(t, M) {
       phone: str_(r[4]).replace(/^'/, ''), itemId: str_(r[5]), itemName: nameOf(str_(r[5])) || str_(r[6]),
       qty: num_(r[7]), status: str_(r[8]) || 'Holding', notes: str_(r[9]), pickupDate: normDate_(r[10]), pickupRep: str_(r[11])
     });
+    var h = holds[holds.length - 1], s = hst[h.id];
+    holdById[h.id] = h;
+    h.items = Object.keys(s.items).map(function (i) { return { itemId: i, name: nameOf(i) || (i === h.itemId ? h.itemName : i), qty: s.items[i] }; });
+    h.left = s.items; h.due = s.due; h.used = Object.keys(s.uses).length > 0;
+    Object.keys(s.uses).forEach(function (k) {
+      var u = s.uses[k];
+      if (u.used > u.done) dues.push({ holdId: h.id, vendor: h.vendor, txn: u.txn, itemId: u.itemId, itemName: nameOf(u.itemId) || u.itemId, date: u.date, hn: u.hn, used: u.used, qty: u.used - u.done });
+    });
   });
+  dues.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
 
   var loans = [];
   rowsOf_(t, 'Loans_Transfers').forEach(function (r, idx) {
@@ -1155,6 +1174,11 @@ function buildExt_(t, M) {
 
   var exMap = {}, exchanges = [];
   (M ? M.txns : []).forEach(function (x) {
+    if (x.id.indexOf('EXH-') === 0) {
+      var l = holdLink_(x.link), hd = holdById[l.hold], us = hst[l.hold] && hst[l.hold].uses[l.txn + '|' + l.item];
+      exchanges.push({ id: x.id, date: x.date, tech: x.tech, outId: x.itemId, outQty: x.qty, outLoc: x.from, inId: l.item, inQty: x.qty, inLoc: '', dueHn: us ? us.hn : '', isDue: true, vendorName: hd ? hd.vendor : '', note: x.note });
+      return;
+    }
     if (x.id.indexOf('EXC-') !== 0) return;
     var e = exMap[x.id];
     if (!e) { e = exMap[x.id] = { id: x.id, date: x.date, tech: x.tech, note: x.note }; exchanges.push(e); }
@@ -1163,6 +1187,7 @@ function buildExt_(t, M) {
   });
   exchanges.forEach(function (e) {
     e.outName = nameOf(e.outId); e.inName = nameOf(e.inId);
+    if (e.isDue) { e.vendor = e.vendorName; e.remark = str_(e.note.split(' — ').slice(1).join(' — ')); return; }
     var m = /^Vendor exchange:\s*([^—]*?)\s*(?:— (.*))?$/.exec(e.note || '');
     e.vendor = m ? str_(m[1]) : ''; e.remark = m ? str_(m[2]) : e.note;
   });
@@ -1263,13 +1288,76 @@ function buildExt_(t, M) {
   rcs.forEach(function (c) { c.source = c.srcType === 'Contract PO' ? poById[c.srcId] : spById[c.srcId]; });
 
   return {
-    quotas: quotas, holds: holds, loans: loans, exchanges: exchanges.reverse(), assets: assets,
+    quotas: quotas, holds: holds, dues: dues, loans: loans, exchanges: exchanges.reverse(), assets: assets,
     ebs: ebs, ebById: ebById, cts: cts, ctById: ctById, pos: pos, poById: poById, sps: sps, spById: spById,
     rcs: rcs, rcById: rcById
   };
 }
 
 function currentExt_() { var t = tables_(); return buildExt_(t, buildModel_(t)); }
+
+/* ----- Company deposits (รับฝาก) used in cases and exchanged later -----
+ * The Raw_data column 'Hold Link' ties a movement to a deposit:
+ *   case line (Procedure Use from Buffer):  "<hold id>"
+ *   exchange 1:1 (Stock In, Main/Retail -> Buffer, id EXH-…): "<hold id>|<case txn id>|<used item id>"
+ * What is left of a deposit is always worked out from these rows, so
+ * items left + pieces still to exchange = the quantity deposited. */
+function holdLink_(v) { var a = str_(v).split('|'); return { hold: a[0], txn: a[1] || '', item: a.slice(2).join('|') }; }
+function holdStates_(raw, holdRows) {
+  var st = {};
+  holdRows.forEach(function (r) {
+    if (isDeleted_(r[12]) || !str_(r[0])) return;
+    var h = st[str_(r[0])] = { returned: str_(r[8]) === 'Returned', items: {}, uses: {}, due: 0 };
+    h.items[str_(r[5])] = num_(r[7]);
+  });
+  raw.forEach(function (r) {
+    if (!str_(r[15]) || isDeleted_(r[14])) return;
+    var l = holdLink_(r[15]), h = st[l.hold], item = str_(r[4]), qty = num_(r[5]);
+    if (!h) return;
+    var k = l.txn ? l.txn + '|' + l.item : str_(r[1]) + '|' + item;
+    var u = h.uses[k] = h.uses[k] || { txn: k.split('|')[0], itemId: l.txn ? l.item : item, date: '', hn: '', used: 0, done: 0 };
+    if (l.txn) { u.done += qty; h.items[item] = (h.items[item] || 0) + qty; }
+    else { u.used += qty; u.date = normDate_(r[0]); u.hn = str_(r[3]); h.items[item] = (h.items[item] || 0) - qty; }
+  });
+  Object.keys(st).forEach(function (id) {
+    var h = st[id];
+    Object.keys(h.items).forEach(function (i) { if (!h.items[i]) delete h.items[i]; });
+    Object.keys(h.uses).forEach(function (k) { h.due += h.uses[k].used - h.uses[k].done; });
+  });
+  return st;
+}
+/* A case is replaced (newId + its devices) or deleted (no devices): what happens to the exchanges made for it.
+ * Exchanges are kept up to the new quantity; the rest are removed, which puts the items back in their store. */
+function holdMove_(oldTxn, newId, devices) {
+  var left = {}, changes = {};
+  devices.forEach(function (d) { if (d.holdId) left[d.holdId + '|' + str_(d.itemId)] = (left[d.holdId + '|' + str_(d.itemId)] || 0) + num_(d.qty); });
+  Store.rows('Raw_data').forEach(function (r, i) {
+    var l = holdLink_(r[15]);
+    if (isDeleted_(r[14]) || !l.txn || l.txn !== oldTxn) return;
+    var k = l.hold + '|' + l.item, keep = Math.min(num_(r[5]), left[k] || 0), x = r.slice();
+    if (keep > 0) { left[k] -= keep; x[5] = keep; x[15] = [l.hold, newId, l.item].join('|'); } else x[14] = 'DELETED';
+    changes[i] = x;
+  });
+  return changes;
+}
+function applyRaw_(changes) { Object.keys(changes).forEach(function (i) { Store.update('Raw_data', +i, changes[i]); }); }
+/* Try the ledger changes on a copy first and stop if a deposit would not add up. goneTxn = transaction being deleted */
+function holdCheck_(changes, added, goneTxn) {
+  var raw = Store.rows('Raw_data'), holdRows = Store.rows('Consignment_Hold');
+  var before = holdStates_(raw, holdRows);
+  added.forEach(function (r) { var id = holdLink_(r[15]).hold; if (id && !before[id]) fail_('Record not found'); });
+  var next = raw.map(function (r, i) { return changes[i] || r; }).filter(function (r) { return !goneTxn || str_(r[1]) !== goneTxn; }).concat(added);
+  var after = holdStates_(next, holdRows);
+  var sig = function (h) { return JSON.stringify([Object.keys(h.items).sort().map(function (i) { return [i, h.items[i]]; }), h.due]); };
+  Object.keys(after).forEach(function (id) {
+    var h = after[id];
+    if (sig(before[id]) === sig(h)) return;
+    if (h.returned) fail_('This deposit was already returned to the company');
+    Object.keys(h.items).forEach(function (i) { if (h.items[i] < 0) fail_('The deposit does not have enough left'); });
+    Object.keys(h.uses).forEach(function (k) { if (h.uses[k].done > h.uses[k].used) fail_('Only ' + h.uses[k].used + ' left to exchange'); });
+  });
+}
+function holdStateOf_(id) { return holdStates_(Store.rows('Raw_data'), Store.rows('Consignment_Hold'))[str_(id)]; }
 
 /* ----- Substitution quota piece tracking (called from saveCase / deletes) ----- */
 function quotaCheck_(devices) {
@@ -1407,6 +1495,7 @@ API.saveHold = function (p) {
       if (str_(r[8]) === 'Returned') fail_('This hold was already returned');
       if (str_(r[5]) !== it.itemId) fail_('The item of a hold cannot be changed. Delete it and add a new one.');
       var delta = qty - num_(r[7]);
+      if ((holdStateOf_(p.id).items[it.itemId] || 0) + delta < 0) fail_('The deposit does not have enough left');
       if (delta) Store.append('Raw_data', [rawRow_({ id: newTxnId_('Adjustment'), type: 'Adjustment', itemId: it.itemId, qty: delta, from: 'Buffer', tech: p.user, note: 'Buffer Hold [' + p.id + '] qty ' + num_(r[7]) + ' → ' + qty })]);
       setCols_('Consignment_Hold', i, { 1: date, 2: str_(p.vendor), 3: str_(p.contact), 4: phone, 7: qty, 9: str_(p.notes) });
       return ok_('Saved');
@@ -1417,6 +1506,11 @@ API.saveHold = function (p) {
     return ok_('Saved');
   });
 };
+/* Take everything left of a deposit out of Buffer, one movement per item */
+function holdOut_(st, date, user, note) {
+  var id = newTxnId_('Stock Out'), ids = Object.keys(st.items).filter(function (i) { return st.items[i] > 0; });
+  if (ids.length) Store.append('Raw_data', ids.map(function (i, n) { return rawRow_({ date: date, id: ids.length > 1 ? id + '-' + (n + 1) : id, type: 'Stock Out', itemId: i, qty: st.items[i], from: 'Buffer', tech: user, note: note }); }));
+}
 API.returnHold = function (p) {
   return withLock_(function () {
     requireUser_(p);
@@ -1425,7 +1519,9 @@ API.returnHold = function (p) {
     var i = recIdx_('Consignment_Hold', p.id);
     var r = Store.rows('Consignment_Hold')[i];
     if (str_(r[8]) === 'Returned') fail_('This hold was already returned');
-    Store.append('Raw_data', [rawRow_({ date: normDate_(p.pickupDate), id: newTxnId_('Stock Out'), type: 'Stock Out', itemId: str_(r[5]), qty: num_(r[7]), from: 'Buffer', tech: p.user, note: 'Buffer Return [' + p.id + '] ' + str_(p.pickupRep) })]);
+    var st = holdStateOf_(p.id);
+    if (st.due > 0) fail_('Exchange the ' + st.due + ' used piece(s) before returning this deposit');
+    holdOut_(st, normDate_(p.pickupDate), p.user, 'Buffer Return [' + p.id + '] ' + str_(p.pickupRep));
     setCols_('Consignment_Hold', i, { 8: 'Returned', 10: normDate_(p.pickupDate), 11: str_(p.pickupRep) });
     return ok_('Saved');
   });
@@ -1435,11 +1531,34 @@ API.deleteHold = function (p) {
     checkPasscode_('delete_swap', p.passcode);
     var i = recIdx_('Consignment_Hold', p.id);
     var r = Store.rows('Consignment_Hold')[i];
+    var st = holdStateOf_(p.id);
+    if (st && Object.keys(st.uses).length) fail_('This deposit was used in a case and cannot be deleted');
     if (str_(r[8]) !== 'Returned') {
       Store.append('Raw_data', [rawRow_({ id: newTxnId_('Stock Out'), type: 'Stock Out', itemId: str_(r[5]), qty: num_(r[7]), from: 'Buffer', tech: str_(p.user), note: 'Buffer Hold deleted [' + p.id + ']' })]);
     }
     setCols_('Consignment_Hold', i, { 12: 'DELETED' });
     return ok_('Deleted');
+  });
+};
+
+/* Exchange a used deposit item 1:1 with any item from Main or Retail.
+ * payload: { user, date, holdId, txn (case), usedItemId, itemId, from, qty, note } */
+API.settleHold = function (p) {
+  return withLock_(function () {
+    requireUser_(p);
+    var it = currentModel_().itemsById[str_(p.itemId)], st = holdStateOf_(p.holdId), qty = num_(p.qty);
+    if (!it) fail_('Choose the item sent to the vendor');
+    var u = st && st.uses[str_(p.txn) + '|' + str_(p.usedItemId)];
+    if (!u) fail_('Record not found');
+    if (!(qty > 0)) fail_('Quantity must be more than 0');
+    if (qty > u.used - u.done) fail_('Only ' + (u.used - u.done) + ' left to exchange');
+    var row = rawRow_({
+      date: normDate_(p.date) || today_(), id: newRawId_('EXH'), type: 'Stock In', itemId: it.itemId, qty: qty, from: p.from === 'Main' ? 'Main' : 'Retail', to: 'Buffer', tech: p.user,
+      note: 'Deposit exchange [' + str_(p.holdId) + ']' + (str_(p.note) ? ' — ' + str_(p.note) : ''), link: [str_(p.holdId), str_(p.txn), str_(p.usedItemId)].join('|')
+    });
+    holdCheck_({}, [row], '');
+    Store.append('Raw_data', [row]);
+    return ok_('Saved');
   });
 };
 
@@ -2628,6 +2747,9 @@ if (typeof window !== 'undefined') {
     [/^Items not in stock can only be tracked \(Track Only\)$/, 'รายการที่ไม่มีในคลังเลือกได้เฉพาะ "ไม่กระทบสต็อก"'], [/^Only (\d+) left to return$/, 'คืนได้อีก $1 เท่านั้น'],
     [/^This record was changed on another device$/, 'รายการนี้ถูกแก้จากเครื่องอื่น ปิดแล้วเปิดใหม่'], [/^Returned quantity is more than the loan quantity$/, 'จำนวนที่คืนรวมมากกว่าจำนวนที่ยืม'],
     [/^Stock movements of this loan do not match its history$/, 'ประวัติสต็อกของรายการยืมนี้ไม่ครบ แก้ได้เฉพาะเลขที่เอกสารและหมายเหตุ'],
+    [/^The deposit does not have enough left$/, 'ของในรายการรับฝากไม่พอ หรือถูกใช้ในเคสอื่นแล้ว'], [/^This deposit was already returned to the company$/, 'รายการรับฝากนี้คืนบริษัทแล้ว แก้จำนวนไม่ได้'],
+    [/^Exchange the (\d+) used piece\(s\) before returning this deposit$/, 'ยังค้างแลก $1 ชิ้น แลกให้ครบก่อนคืนบริษัท'], [/^This deposit was used in a case and cannot be deleted$/, 'ลบไม่ได้ เพราะมีเคสที่ใช้ของฝากนี้แล้ว'],
+    [/^Only (\d+) left to exchange$/, 'ค้างแลกอยู่ $1 ชิ้นเท่านั้น'],
     [/^Hospital asset code is required$/, 'กรุณากรอกเลขครุภัณฑ์'], [/^Asset name is required$/, 'กรุณากรอกชื่อครุภัณฑ์'], [/^Room is required$/, 'กรุณากรอกห้อง'],
     [/^Date is required$/, 'กรุณากรอกวันที่'], [/^Type is required$/, 'กรุณาเลือกประเภท'], [/^Damage date is required$/, 'กรุณากรอกวันที่'], [/^Cause is required$/, 'กรุณากรอกสาเหตุ'],
     [/^Only images or PDF files$/, 'รองรับเฉพาะรูปหรือ PDF'], [/^File is larger than 10 MB$/, 'ไฟล์ใหญ่เกิน 10 MB'],
@@ -2924,7 +3046,7 @@ if (typeof window !== 'undefined') {
       r.onclick = function () {
         var k = r.dataset.follow;
         if (k === 'loans') { S.f.loans = { q: '', st: 'open', dir: '' }; }
-        if (k === 'buffer') { S.f.buffer = { q: '', st: 'Holding' }; }
+        if (k === 'buffer' || k === 'vexchange') { S.f.buffer = { q: '', st: 'Holding' }; }
         if (k === 'receiving') { S.f.recv = { q: '', st: 'Awaiting Delivery' }; S.f.fy = 'all'; }
         if (k === 'orders' || k === 'plan') { S.f.fy = 'all'; S.sub[k] = k === 'plan' ? 'contract' : S.sub.orders; }
         if (k === 'assets') { S.f.assets = { tab: 'active', q: '', room: '', cat: '', st: '__due__' }; }
@@ -3526,9 +3648,31 @@ if (typeof window !== 'undefined') {
     var a = k.split('|'), q = S.X.quotas.filter(function (x) { return x.id === a[0]; })[0];
     return q ? 'แทน ' + q.subName + ' #' + a[1] : '';
   }
-  /* The same item can be on two lines when they come from different stores */
+  /* ----- company deposits (รับฝาก) for lines taken from คลังสำรอง ----- */
+  /* Deposits that hold this item; while editing a case, what the case itself took counts as available */
+  function caseHolds(itemId) {
+    var own = {};
+    if (S.editingCase) S.cases.forEach(function (c) { if (c.id === S.editingCase) c.lines.forEach(function (l) { if (l.holdId && l.itemId === itemId) own[l.holdId] = (own[l.holdId] || 0) + l.qty; }); });
+    return S.X.holds.filter(function (h) { return own[h.id] || (h.status === 'Holding' && h.left[itemId] > 0); })
+      .map(function (h) { return { id: h.id, vendor: h.vendor, date: h.date, left: (h.left[itemId] || 0) + (own[h.id] || 0) }; });
+  }
+  /* holdId: a deposit, '-' = not from a deposit, '' = still to choose */
+  function fitHold(c) {
+    if (c.from !== 'Buffer') { delete c.holdId; return; }
+    var hs = caseHolds(c.itemId);
+    if (!hs.length) c.holdId = '-';
+    else if (c.holdId === undefined || (c.holdId !== '-' && !hs.some(function (h) { return h.id === c.holdId; }))) c.holdId = hs.length === 1 ? hs[0].id : '';
+  }
+  function holdSel(c, i) {
+    var hs = c.from === 'Buffer' ? caseHolds(c.itemId) : [];
+    if (!hs.length) return '';
+    return '<div class="pieces-sel hold-sel"><label class="row small">' + ic('archive', 'sm') + '<span class="nowrap">รับฝาก</span><select data-hold="' + i + '">' + options(hs.map(function (h) { return { v: h.id, l: h.vendor + ' · เหลือ ' + n0(h.left) + ' · ' + fmtDate(h.date) }; }).concat([{ v: '-', l: 'ไม่ใช่ของฝาก' }]), c.holdId, 'เลือกรายการรับฝาก') + '</select></label></div>';
+  }
+  /* The same item can be on several lines when they come from different stores or deposits */
   function addToCart(id, from) {
-    var ex = S.cart.filter(function (c) { return c.itemId === id && c.from === from; })[0];
+    var same = S.cart.filter(function (c) { return c.itemId === id && c.from === from; }), hs = from === 'Buffer' ? caseHolds(id) : [];
+    // a full deposit line does not grow: with several deposits, one more piece starts a new line
+    var ex = hs.length < 2 ? same[0] : same.filter(function (c) { var h = hs.filter(function (x) { return x.id === c.holdId; })[0]; return !h || Number(c.qty) < h.left; })[0];
     if (ex) ex.qty = Number(ex.qty) + 1; else S.cart.push({ itemId: id, qty: 1, volumeMl: '', from: from });
     drawCart();
     if (window.innerWidth <= 1100) toast('เพิ่ม ' + itemName(id), 'ok');
@@ -3537,6 +3681,7 @@ if (typeof window !== 'undefined') {
     var el = $('#cf-cart'); if (!el) return;
     $('#cf-count').textContent = S.cart.length;
     S.cart.forEach(fitPieces);
+    S.cart.forEach(fitHold);
     el.innerHTML = S.cart.map(function (c, i) {
       var it = S.M.itemsById[c.itemId]; if (!it) return '';
       var qs = c.pieces ? caseQuotas(c.itemId) : [];
@@ -3549,13 +3694,14 @@ if (typeof window !== 'undefined') {
         return '<label class="row small">' + ic('repeat', 'sm') + '<span class="nowrap">' + (c.pieces.length > 1 ? 'ชิ้น ' + (u + 1) : 'ทดแทน') + '</span><select data-pc="' + i + '|' + u + '">' + options(opts, k) + '</select></label>';
       }).join('') + '</div>' : '';
       return '<div class="cart-line"><div class="top"><span class="grow">' + esc(it.name) + '</span>' + (INR.isContrast(it.category) ? '<label class="ml-in" title="ปริมาณ (ml)"><input type="number" min="0" placeholder="ml *" data-ml="' + i + '" value="' + esc(c.volumeMl) + '"></label>' : storeTag(c.from)) + '<span class="qty"><button data-minus="' + i + '">−</button><input type="number" min="1" data-q="' + i + '" value="' + esc(c.qty) + '"><button data-plus="' + i + '">+</button></span><button class="icon-btn danger" data-rm="' + i + '">' + ic('x', 'sm') + '</button></div>' +
-        (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + pieceSel + '</div>';
+        holdSel(c, i) + (tags ? '<div class="cart-tags">' + tags + '</div>' : '') + pieceSel + '</div>';
     }).join('') || emptyHtml('ยังไม่ได้เลือกอุปกรณ์', 'box');
     $$('[data-minus]', el).forEach(function (b) { b.onclick = function () { var c = S.cart[+b.dataset.minus]; c.qty = Math.max(1, Number(c.qty) - 1); drawCart(); }; });
     $$('[data-plus]', el).forEach(function (b) { b.onclick = function () { var c = S.cart[+b.dataset.plus]; c.qty = Number(c.qty) + 1; drawCart(); }; });
     $$('[data-q]', el).forEach(function (b) { b.onchange = function () { S.cart[+b.dataset.q].qty = Math.max(1, Number(b.value) || 1); drawCart(); }; });
     $$('[data-ml]', el).forEach(function (b) { b.oninput = function () { S.cart[+b.dataset.ml].volumeMl = b.value; }; });
     $$('[data-rm]', el).forEach(function (b) { b.onclick = function () { S.cart.splice(+b.dataset.rm, 1); drawCart(); }; });
+    $$('[data-hold]', el).forEach(function (s2) { s2.onchange = function () { S.cart[+s2.dataset.hold].holdId = s2.value; }; });
     $$('[data-pc]', el).forEach(function (s2) { s2.onchange = function () { var a = s2.dataset.pc.split('|'); S.cart[+a[0]].pieces[+a[1]] = s2.value; drawCart(); }; });
   }
 
@@ -3567,6 +3713,8 @@ if (typeof window !== 'undefined') {
     if (!d.procedures.length) { toast('เลือกหัตถการอย่างน้อย 1 รายการ', 'err'); return; }
     if (!d.techs.length) { toast('เลือกผู้ปฏิบัติงานอย่างน้อย 1 คน', 'err'); return; }
     if (S.cart.some(function (c) { var it = S.M.itemsById[c.itemId]; return it && INR.isContrast(it.category) && !(Number(c.volumeMl) > 0); })) { toast('กรอกปริมาณ (ml) ของสารทึบรังสี', 'err'); return; }
+    var noHold = S.cart.filter(function (c) { return c.from === 'Buffer' && !c.holdId; })[0];
+    if (noHold) { toast('เลือกรายการรับฝากของ ' + itemName(noHold.itemId), 'err'); return; }
     var steps = Promise.resolve(true);
     if (!S.cart.length) steps = steps.then(function () { return confirmBox('บันทึกเคสโดยไม่มีอุปกรณ์?'); });
     var neg = S.cart.filter(function (c) { var it = S.M.itemsById[c.itemId]; return it && it[c.from.toLowerCase()] - Number(c.qty) < 0; });
@@ -3580,7 +3728,7 @@ if (typeof window !== 'undefined') {
       act('saveCase', {
         date: d.date, hn: d.hn.trim(), disease: d.disease, shift: d.shift, procedures: d.procedures, techs: d.techs, notes: d.notes,
         devices: S.cart.map(function (c) {
-          var o = { itemId: c.itemId, from: c.from, qty: Number(c.qty), volumeMl: Number(c.volumeMl) || 0 };
+          var o = { itemId: c.itemId, from: c.from, holdId: c.holdId === '-' ? '' : c.holdId || '', qty: Number(c.qty), volumeMl: Number(c.volumeMl) || 0 };
           if (c.pieces) o.pieces = c.pieces.filter(Boolean).map(function (k) { var a = k.split('|'); return { quotaId: a[0], pieceNo: Number(a[1]) }; });
           return o;
         }),
@@ -3636,32 +3784,40 @@ if (typeof window !== 'undefined') {
     S.X.quotas.forEach(function (q) { if (q.physId !== itemId) return; q.history.forEach(function (h) { if (h.txnId === txnId && (h.from || 'Retail') === from) o.push(q.id + '|' + h.pieceNo); }); });
     return o;
   }
+  /* Substitute pieces of each case line; lines of the same item + store share them in order */
+  function linePieces(c) {
+    var given = {};
+    return c.lines.map(function (l) {
+      var k = casePieces(c.id, l.itemId, l.from).filter(function (x) { return !given[x]; }).slice(0, l.qty);
+      k.forEach(function (x) { given[x] = 1; });
+      return k;
+    });
+  }
+  function holdOf(id) { return S.X.holds.filter(function (h) { return h.id === id; })[0]; }
   function openCase(id) {
     var c = S.cases.filter(function (x) { return x.id === id; })[0];
     if (!c) return;
     var kv = function (k, val) { return '<div><div class="k">' + k + '</div><div class="v">' + (val || '—') + '</div></div>'; };
-    var total = 0;
+    var total = 0, lp = linePieces(c), linked = c.lines.some(function (l) { return l.holdId; });
     var m = openModal({
       title: 'HN ' + esc(c.hn) + ' · ' + esc(fmtDate(c.date)), size: 'wide', noFocus: true,
       body: '<div class="kv">' + kv('การวินิจฉัย', esc(c.disease)) + kv('หัตถการ', esc(c.procedure)) + kv('เวร', esc(c.shift)) + kv('ผู้ปฏิบัติงาน', esc(c.tech)) +
         (c.note ? kv('หมายเหตุ', esc(c.note)) : '') + (c.contrast ? kv('สารทึบรังสี', esc(c.contrast)) : '') + kv('เลขที่', '<span class="small">' + esc(c.id) + '</span>') + '</div>' +
         '<div class="tbl-wrap mt"><table class="tbl case-lines"><thead><tr><th class="name">อุปกรณ์</th><th class="fit">คลัง</th><th class="num">จำนวน</th><th class="num">ราคาขาย</th><th class="num">รวม</th></tr></thead><tbody>' +
-        (c.lines.length ? c.lines.map(function (l) { var it = S.M.itemsById[l.itemId] || { sell: 0 }; total += it.sell * l.qty; return '<tr><td class="name">' + esc(itemName(l.itemId)) + casePieces(c.id, l.itemId, l.from).map(function (k) { return ' <span class="tag amber nowrap">' + esc(pieceLabel(k)) + '</span>'; }).join('') + '</td><td class="fit">' + (INR.isContrast(it.category) ? '' : storeTag(l.from)) + '</td><td class="num">' + n0(l.qty) + '</td><td class="num">' + money(it.sell) + '</td><td class="num">' + money(it.sell * l.qty) + '</td></tr>'; }).join('') : '<tr><td colspan="5">' + emptyHtml('ไม่มีอุปกรณ์') + '</td></tr>') +
+        (c.lines.length ? c.lines.map(function (l, i) { var it = S.M.itemsById[l.itemId] || { sell: 0 }, hd = l.holdId && holdOf(l.holdId); total += it.sell * l.qty; return '<tr><td class="name">' + esc(itemName(l.itemId)) + lp[i].map(function (k) { return ' <span class="tag amber nowrap">' + esc(pieceLabel(k)) + '</span>'; }).join('') + '</td><td class="fit">' + (INR.isContrast(it.category) ? '' : storeTag(l.from)) + (hd ? '<div class="small muted">' + esc(hd.vendor) + '</div>' : '') + '</td><td class="num">' + n0(l.qty) + '</td><td class="num">' + money(it.sell) + '</td><td class="num">' + money(it.sell * l.qty) + '</td></tr>'; }).join('') : '<tr><td colspan="5">' + emptyHtml('ไม่มีอุปกรณ์') + '</td></tr>') +
         '</tbody>' + (c.lines.length ? '<tfoot><tr><td colspan="4">รวม</td><td class="num">' + money(total) + '</td></tr></tfoot>' : '') + '</table></div>',
       footer: '<button class="btn danger" data-del>' + ic('trash', 'sm') + 'ลบ</button><span class="spacer"></span><button class="btn" data-print>' + ic('print', 'sm') + 'พิมพ์</button><button class="btn primary" data-edit>' + ic('edit', 'sm') + 'แก้ไข</button>',
       onMount: function (el, m) {
-        $('[data-del]', el).onclick = function () { askPasscode('ลบเคสนี้ (อุปกรณ์จะคืนเข้าคลังเดิม)').then(function (pc) { if (pc) act('deleteTxn', { txnId: c.id, passcode: pc, scope: 'delete_cases' }).then(function (r) { if (r) m.close(); }); }); };
+        $('[data-del]', el).onclick = function () { askPasscode('ลบเคสนี้ (อุปกรณ์' + (linked ? 'และของที่แลกไว้' : '') + 'จะคืนเข้าคลังเดิม)').then(function (pc) { if (pc) act('deleteTxn', { txnId: c.id, passcode: pc, scope: 'delete_cases' }).then(function (r) { if (r) m.close(); }); }); };
         $('[data-edit]', el).onclick = function () {
           m.close();
           S.editingCase = c.id;
           S.caseDraft = { date: c.date, hn: c.hn, disease: c.disease, shift: c.shift, procedures: c.procedures.slice(), techs: c.tech.split(',').map(function (s) { return s.trim(); }).filter(Boolean), notes: c.note };
           var ml = INR.parseContrast(c.contrast);
-          var given = {}; // pieces already placed on an earlier line of the same item + store
-          S.cart = c.lines.map(function (l) {
+          S.cart = c.lines.map(function (l, i) {
             var it = S.M.itemsById[l.itemId]; var cm = it ? ml.filter(function (x) { return x.name === it.name; })[0] : null;
-            var line = { itemId: l.itemId, from: l.from, qty: l.qty, volumeMl: cm ? cm.ml : '' };
-            var used = casePieces(c.id, l.itemId, l.from).filter(function (k) { return !given[k]; });
-            if (caseQuotas(l.itemId).length) { line.pieces = used.slice(0, l.qty); line.pieces.forEach(function (k) { given[k] = 1; }); while (line.pieces.length < l.qty) line.pieces.push(''); }
+            var line = { itemId: l.itemId, from: l.from, holdId: l.from === 'Buffer' ? l.holdId || '-' : undefined, qty: l.qty, volumeMl: cm ? cm.ml : '' };
+            if (caseQuotas(l.itemId).length) { line.pieces = lp[i].slice(); while (line.pieces.length < l.qty) line.pieces.push(''); }
             return line;
           });
           go('case');
@@ -4561,14 +4717,14 @@ if (typeof window !== 'undefined') {
     var holding = S.X.holds.filter(function (h) { return h.status === 'Holding'; });
     v.innerHTML = '<div class="grid g3 kpis">' + kpiCard('n', 'รายการที่ฝาก', holding.length, 'archive') + kpiCard('u', 'จำนวนชิ้น', n0(holding.reduce(function (a, h) { return a + h.qty; }, 0)), 'box') + kpiCard('v', 'บริษัท', uniq(holding.map(function (h) { return h.vendor; })).length, 'building') + '</div>' +
       '<div class="toolbar mt">' + searchBox('bf-q', f.q, 'ค้นหา รายการ / บริษัท') + chips('bf-st', [['Holding', 'ฝากอยู่'], ['Returned', 'คืนแล้ว'], ['', 'ทั้งหมด']], f.st) +
-      '<span class="spacer"></span><span class="btn-pair"><button class="btn" id="vx-add">' + ic('swap', 'sm') + 'แลก</button><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></span></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>' +
+      '<span class="spacer"></span><span class="btn-pair"><button class="btn" id="vx-add">' + ic('swap', 'sm') + 'แลก</button><button class="btn primary" id="bf-add">' + ic('plus', 'sm') + 'รับฝาก</button></span></div><div id="due-box"></div><div class="tbl-wrap"><table class="tbl" id="bf-t"></table></div>' +
       '<div class="f-label qe-h">ประวัติการแลก</div><div class="tbl-wrap"><table class="tbl" id="vx-t"></table></div>';
     var draw = function () {
       var q = f.q.toLowerCase();
-      var list = S.X.holds.filter(function (h) { return (!f.st || h.status === f.st) && (!q || (h.itemName + ' ' + h.vendor + ' ' + h.notes + ' ' + h.contact).toLowerCase().indexOf(q) >= 0); }).reverse();
+      var list = S.X.holds.filter(function (h) { return (!f.st || h.status === f.st) && (!q || (h.itemName + ' ' + h.items.map(function (i) { return i.name; }).join(' ') + ' ' + h.vendor + ' ' + h.notes + ' ' + h.contact).toLowerCase().indexOf(q) >= 0); }).reverse();
       $('#bf-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">รายการ</th><th class="hm">บริษัท</th><th class="num">จำนวน</th><th class="fit">สถานะ</th><th class="fit"></th></tr></thead><tbody>' +
         (list.map(function (h) {
-          return '<tr><td class="fit hm">' + esc(fmtDate(h.date)) + '</td><td class="name">' + esc(h.itemName) + '<div class="small muted sm-only">' + esc(fmtDate(h.date) + ' · ' + h.vendor) + '</div>' + (h.notes ? '<div class="small muted">' + esc(h.notes) + '</div>' : '') + '</td><td class="hm">' + esc(h.vendor) + (h.contact ? '<div class="small muted">' + esc(h.contact) + (h.phone ? ' · ' + esc(h.phone) : '') + '</div>' : '') + '</td><td class="num">' + n0(h.qty) + '</td><td class="fit">' + stTag(h.status) + (h.status === 'Returned' ? '<div class="small muted">' + esc(fmtDate(h.pickupDate)) + '</div>' : '') + '</td>' +
+          return '<tr><td class="fit hm">' + esc(fmtDate(h.date)) + '</td><td class="name">' + holdItems(h) + '<div class="small muted sm-only">' + esc(fmtDate(h.date) + ' · ' + h.vendor) + '</div>' + (h.notes ? '<div class="small muted">' + esc(h.notes) + '</div>' : '') + '</td><td class="hm">' + esc(h.vendor) + (h.contact ? '<div class="small muted">' + esc(h.contact) + (h.phone ? ' · ' + esc(h.phone) : '') + '</div>' : '') + '</td><td class="num">' + n0(h.qty) + '</td><td class="fit">' + stTag(h.status) + (h.due ? '<div class="mt-s"><span class="tag red">ค้างแลก ' + n0(h.due) + '</span></div>' : '') + (h.status === 'Returned' ? '<div class="small muted">' + esc(fmtDate(h.pickupDate)) + '</div>' : '') + '</td>' +
             '<td class="fit nowrap">' + (h.status === 'Holding' ? '<button class="icon-btn" data-ret="' + esc(h.id) + '" title="คืนบริษัท">' + ic('undo', 'sm') + '</button><button class="icon-btn" data-ed="' + esc(h.id) + '" title="แก้ไข">' + ic('edit', 'sm') + '</button>' : '') + '<button class="icon-btn danger" data-del="' + esc(h.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
         }).join('') || '<tr><td colspan="6">' + emptyHtml('ไม่มีรายการ', 'archive') + '</td></tr>') + '</tbody>';
       var t = $('#bf-t');
@@ -4582,11 +4738,12 @@ if (typeof window !== 'undefined') {
         };
       });
     };
-    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); drawExchanges(f.q); }, 200);
+    $('#bf-q').oninput = debounce(function (e) { f.q = e.target.value; draw(); drawDues(f.q); drawExchanges(f.q); }, 200);
     bindChips(v, 'bf-st', function (x) { f.st = x; pBuffer(v); });
     $('#bf-add').onclick = function () { holdForm(null); };
     $('#vx-add').onclick = vexForm;
     draw();
+    drawDues(f.q);
     drawExchanges(f.q);
   }
   function holdForm(h) {
@@ -4612,9 +4769,10 @@ if (typeof window !== 'undefined') {
     });
   }
   function holdReturn(h) {
+    if (h.due) { toast('ยังค้างแลก ' + n0(h.due) + ' ชิ้น แลกให้ครบก่อนคืนบริษัท', 'err'); return; }
     var m = openModal({
       title: 'คืนบริษัท', size: 'narrow',
-      body: '<div class="banner">' + ic('archive', 'sm') + '<span>' + esc(h.itemName) + ' × ' + n0(h.qty) + ' · ' + esc(h.vendor) + '</span></div><div class="form-grid">' + fld('hr-date', 'วันที่รับคืน', today(), 'date', true) + fld('hr-rep', 'ผู้มารับ', h.contact, 'text', true) + staffSelect('hr-user') + '</div>',
+      body: '<div class="banner">' + ic('archive', 'sm') + '<span>' + h.items.map(function (i) { return esc(i.name) + ' × ' + n0(i.qty); }).join('<br>') + '<br>' + esc(h.vendor) + '</span></div><div class="form-grid">' + fld('hr-date', 'วันที่รับคืน', today(), 'date', true) + fld('hr-rep', 'ผู้มารับ', h.contact, 'text', true) + staffSelect('hr-user') + '</div>',
       footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>' + ic('check', 'sm') + 'ยืนยันคืน</button>',
       onMount: function (el, m) {
         $('[data-c]', el).onclick = function () { m.close(); };
@@ -4626,13 +4784,50 @@ if (typeof window !== 'undefined') {
   /* =====================================================================
    * แลก / ยืม — แลกกับบริษัท (Vendor exchange)
    * ===================================================================== */
+  /* What is left of a deposit; the pieces per item show once something was used */
+  function holdItems(h) {
+    if (!h.used) return esc(h.itemName);
+    return h.items.map(function (i) { return '<div class="hold-it">' + esc(i.name) + ' <b>×' + n0(i.qty) + '</b></div>'; }).join('') || esc(h.itemName) + ' <b>×0</b>';
+  }
+  /* ค้างแลก: deposit items used in cases that still have to be exchanged */
+  function drawDues(text) {
+    var q = text.toLowerCase(), box = $('#due-box');
+    var list = S.X.dues.filter(function (d) { return !q || (d.itemName + ' ' + d.vendor + ' ' + d.hn).toLowerCase().indexOf(q) >= 0; });
+    box.innerHTML = list.length ? '<div class="f-label due-h">ค้างแลก</div><div class="tbl-wrap due-wrap"><table class="tbl" id="due-t"><thead><tr><th class="fit hm">วันที่ใช้</th><th class="fit hm">HN</th><th class="name">ของฝากที่ใช้</th><th class="hm">บริษัท</th><th class="num">ค้างแลก</th><th class="fit"></th></tr></thead><tbody>' +
+      list.map(function (d, i) {
+        return '<tr><td class="fit hm">' + esc(fmtDate(d.date)) + '</td><td class="fit hm">' + esc(d.hn) + '</td><td class="name">' + esc(d.itemName) + '<div class="small muted sm-only">' + esc(fmtDate(d.date) + ' · HN ' + d.hn) + '</div><div class="small muted sm-only">' + esc(d.vendor) + '</div></td><td class="hm">' + esc(d.vendor) + '</td><td class="num">' + n0(d.qty) + '</td><td class="fit"><button class="btn sm primary" data-due="' + i + '">' + ic('swap', 'sm') + 'แลก</button></td></tr>';
+      }).join('') + '</tbody></table></div>' : '';
+    $$('[data-due]', box).forEach(function (b) { b.onclick = function () { dueForm(list[+b.dataset.due]); }; });
+  }
+  function dueForm(d) {
+    openModal({
+      title: 'แลกของฝาก',
+      body: '<div class="banner">' + ic('archive', 'sm') + '<span>' + esc(d.itemName) + ' ค้างแลก ' + n0(d.qty) + ' ชิ้น · ' + esc(d.vendor) + ' · HN ' + esc(d.hn) + '</span></div><div class="form-grid">' +
+        '<div class="f req full"><span>แลกด้วย</span>' + itemPick('du-item', '') + '</div>' +
+        sel('du-from', 'จากคลัง', ['Retail', 'Main'].map(function (l) { return { v: l, l: locName(l) }; }), 'Retail', true) + fld('du-qty', 'จำนวน (1:1)', d.qty, 'number', true, ' min="1" max="' + d.qty + '"') +
+        fld('du-date', 'วันที่', today(), 'date', true) + staffSelect('du-user') + area('du-note', 'หมายเหตุ', '') + '</div><div class="small muted" id="du-stock"></div>',
+      footer: '<button class="btn" data-c>ยกเลิก</button><button class="btn primary" data-s>' + ic('check', 'sm') + 'แลก</button>',
+      onMount: function (el, m) {
+        bindPick(el);
+        $('#du-item', el).addEventListener('change', function () { $('#du-stock', el).textContent = stockLine(val(el, 'du-item')); });
+        $('[data-c]', el).onclick = function () { m.close(); };
+        $('[data-s]', el).onclick = function () {
+          var u = needUser(el, 'du-user'); if (!u) return;
+          var it = S.M.itemsById[val(el, 'du-item')], from = val(el, 'du-from');
+          var send = function () { act('settleHold', { user: u, date: val(el, 'du-date'), holdId: d.holdId, txn: d.txn, usedItemId: d.itemId, itemId: val(el, 'du-item'), from: from, qty: val(el, 'du-qty'), note: val(el, 'du-note') }).then(function (r) { if (r) m.close(); }); };
+          if (it && it[from.toLowerCase()] - Number(val(el, 'du-qty')) < 0) confirmBox('ยอด ' + it.name + ' (' + locName(from) + ') จะติดลบ').then(function (y) { if (y) send(); });
+          else send();
+        };
+      }
+    });
+  }
   /* Exchange history, shown under the คลังสำรอง list and filtered by the same search box */
   function drawExchanges(text) {
     var q = text.toLowerCase();
-    var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark).toLowerCase().indexOf(q) >= 0; });
+    var list = S.X.exchanges.filter(function (e) { return !q || (e.outName + ' ' + e.inName + ' ' + e.vendor + ' ' + e.remark + ' ' + (e.dueHn || '')).toLowerCase().indexOf(q) >= 0; });
     $('#vx-t').innerHTML = '<thead><tr><th class="fit hm">วันที่</th><th class="name">ส่งออก</th><th class="name">รับเข้า</th><th class="hm">บริษัท</th><th class="fit hm">ผู้บันทึก</th><th class="fit"></th></tr></thead><tbody>' +
       (list.map(function (e) {
-        return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
+        return '<tr><td class="fit hm">' + esc(fmtDate(e.date)) + '</td><td class="name"><div class="small muted sm-only">' + esc(fmtDate(e.date)) + '</div>' + esc(e.outName) + ' <b>×' + n0(e.outQty) + '</b><div class="small muted">' + esc(locName(e.outLoc)) + '</div></td><td class="name">' + esc(e.inName) + ' <b>×' + n0(e.inQty) + '</b><div class="small muted">' + esc(e.isDue ? 'ของฝากที่ใช้ · HN ' + e.dueHn : locName(e.inLoc)) + '</div></td><td class="hm">' + esc(e.vendor) + (e.remark ? '<div class="small muted">' + esc(e.remark) + '</div>' : '') + '</td><td class="fit hm">' + esc(e.tech) + '</td>' +
           '<td class="fit"><button class="icon-btn danger" data-del="' + esc(e.id) + '" title="ลบ">' + ic('trash', 'sm') + '</button></td></tr>';
       }).join('') || '<tr><td colspan="6">' + emptyHtml('ยังไม่มีการแลก', 'swap') + '</td></tr>') + '</tbody>';
     $$('[data-del]', $('#vx-t')).forEach(function (b) { b.onclick = function () { askPasscode('ลบรายการแลกนี้ (ยอดคลังจะย้อนกลับ)').then(function (pc) { if (pc) act('deleteTxn', { txnId: b.dataset.del, passcode: pc, scope: 'delete_swap' }); }); }; });
@@ -5369,6 +5564,7 @@ if (typeof window !== 'undefined') {
     var rows = [
       ['loans', 'ยืม / ให้ยืม ค้างคืน', X.loans.filter(function (l) { return l.remaining > 0; }).length, 'users'],
       ['buffer', 'ของฝากในคลังสำรอง', X.holds.filter(function (h) { return h.status === 'Holding'; }).length, 'archive'],
+      ['vexchange', 'ของฝากค้างแลก (ชิ้น)', X.dues.reduce(function (a, d) { return a + d.qty; }, 0), 'swap'],
       ['receiving', 'รอส่งของ', X.rcs.filter(function (c) { return c.status === 'Awaiting Delivery'; }).length, 'truck'],
       ['orders', 'ใบสั่งซื้อยังไม่มีใบรับ', X.pos.concat(X.sps).filter(function (x) { return x.status === 'Pending PO' && !x.receipt; }).length, 'file'],
       ['plan', 'สัญญาใกล้หมดอายุ (60 วัน)', X.cts.filter(function (c) { return c.status === 'In Progress' && c.daysLeft !== null && c.daysLeft <= 60; }).length, 'calendar'],

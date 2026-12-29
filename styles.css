@@ -861,3 +861,9 @@ button.piece.on { background: var(--g); }
 /* คลังสำรอง: แลก + รับฝาก stay together */
 .btn-pair { display: inline-flex; gap: 8px; }
 @media (max-width: 768px) { .btn-pair { flex: 1 1 100%; } .btn-pair .btn { flex: 1 1 0; justify-content: center; } }
+/* v4.7.0 deposits: chosen on the case line, ค้างแลก list */
+.hold-sel label { color: var(--muted); }
+.due-h { font-weight: 600; margin-bottom: 8px; }
+.due-wrap { margin-bottom: 16px; }
+.mt-s { margin-top: 4px; }
+.tbl td.name .hold-it { white-space: normal; overflow-wrap: anywhere; }
